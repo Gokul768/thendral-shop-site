@@ -99,13 +99,11 @@ api.interceptors.response.use(
           refreshUrl,
           {
             refresh_token: storedRefreshToken,
-            refreshToken: storedRefreshToken
           },
           {
             withCredentials: true,
             headers: {
               "Content-Type": "application/json",
-              Authorization: `Bearer ${storedRefreshToken}`
             },
             timeout: 15000 // 15s timeout
           }
