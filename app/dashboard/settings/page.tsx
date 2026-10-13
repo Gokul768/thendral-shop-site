@@ -919,7 +919,7 @@ export default function SettingsPage() {
 
 
 
-export function MobileRow({
+function MobileRow({
   icon,
   label,
   value,

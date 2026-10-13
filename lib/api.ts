@@ -12,9 +12,13 @@ export interface ReferralResponse {
 }
 
 
+const configuredApiUrl = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
+export const API_BASE_URL = configuredApiUrl.endsWith("/v2")
+  ? configuredApiUrl
+  : `${configuredApiUrl}/v2`;
+
 const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL,
-  withCredentials: true,
+  baseURL: API_BASE_URL,
   headers: { "Content-Type": "application/json" },
 });
 
@@ -89,9 +93,8 @@ api.interceptors.response.use(
         const storedRefreshToken = store.refreshToken;
         if (!storedRefreshToken) throw new Error("No refresh token available");
 
-        const apiUrl = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
         const refreshPath = ENDPOINTS.AUTH.REFRESH_TOKEN.replace(/^\//, "");
-        const refreshUrl = `${apiUrl}/${refreshPath}`;
+        const refreshUrl = `${API_BASE_URL}/${refreshPath}`;
 
         console.warn(`🔄 Refreshing access token...`);
 
@@ -101,7 +104,6 @@ api.interceptors.response.use(
             refresh_token: storedRefreshToken,
           },
           {
-            withCredentials: true,
             headers: {
               "Content-Type": "application/json",
             },
@@ -110,6 +112,10 @@ api.interceptors.response.use(
         );
 
         const body = res.data ?? {};
+        if (body.success !== true) {
+          throw new Error(body.message || "Failed to refresh token");
+        }
+
         const payload = body.data ?? body;
         const newToken = payload.access_token ?? payload.token ?? payload.accessToken;
         const newRefreshToken = payload.refresh_token ?? payload.refreshToken ?? null;

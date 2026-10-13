@@ -20,7 +20,14 @@ interface DashboardLayoutProps {
 export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const router = useRouter();
   const { user, accessToken, logout } = useAuthStore();
-  const { shop, fetchShopByUser, toggleOnline, toggleLoading } = useShopStore();
+  const {
+    shop,
+    loading: shopLoading,
+    error: shopError,
+    fetchShopByUser,
+    toggleOnline,
+    toggleLoading,
+  } = useShopStore();
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [userData, setUserData] = useState<HeaderUserData | null>(null);
@@ -131,7 +138,39 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   }
 
   // ─── STEP 3: Show Dashboard ───
-  if (!shop) return null;
+  if (!shop) {
+    if (shopLoading || !shopLoaded) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-white dark:bg-gray-900">
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-gray-200 border-b-green-600" />
+          <p className="text-sm text-gray-600 dark:text-gray-300">Loading your shop...</p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-white p-6 text-center dark:bg-gray-900">
+        <p className="text-base font-medium text-gray-900 dark:text-white">
+          Unable to load your shop
+        </p>
+        <p className="max-w-sm text-sm text-gray-600 dark:text-gray-300">
+          {shopError || "Your shop details could not be loaded. Please try again."}
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setShopLoaded(false);
+            if (user?.id) {
+              fetchShopByUser(user.id);
+            }
+          }}
+          className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
 
 
   return (

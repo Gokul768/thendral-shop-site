@@ -19,9 +19,16 @@ export const sendOtp = async (
       res.data.success === false &&
       res.data.message?.toLowerCase().includes("register")
     ) {
-      await api.post(ENDPOINTS.AUTH.REGISTER_SEND_OTP, {
+      const registerOtpResponse = await api.post(ENDPOINTS.AUTH.REGISTER_SEND_OTP, {
         mobile_number: mobile,
       });
+
+      if (registerOtpResponse.data?.success !== true) {
+        throw new Error(
+          registerOtpResponse.data?.message || "Failed to send OTP",
+        );
+      }
+
       return { isNewUser: true };
     }
 
