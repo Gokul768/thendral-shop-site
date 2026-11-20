@@ -4,17 +4,20 @@
 
 /* Define your theme variables – light mode default */
 :root {
-  --background: #ffffff;
+  --background: #F5F8FC;
   --foreground: #171717;
   --card: #ffffff;
   --card-foreground: #111827;
   --muted: #f3f4f6;
   --muted-foreground: #6b7280;
-  --border: #e5e7eb;
-  --input: #e5e7eb;
-  --ring: #10b981;
-  --primary: #10b981;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --ring: #1677FF;
+  --primary: #1677FF;
   --primary-foreground: #ffffff;
+  --tb-radius: 1rem;
+  --tb-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+  --otp-digit-color: #0f172a;
 }
 
 /* Dark mode overrides */
@@ -27,7 +30,8 @@
   --muted-foreground: #9ca3af;
   --border: #374151;
   --input: #374151;
-  --ring: #34d399;
+  --ring: #60A5FA;
+  --otp-digit-color: #ffffff;
 }
 
 
@@ -112,3 +116,160 @@ body {
   border: 2px solid #3b82f6 !important;
   /* Force a blue border */
 }
+
+/* Prevent horizontal overflow on root body */
+html,
+body {
+  background: var(--background);
+  color: var(--foreground);
+  overflow-x: hidden;
+  width: 100%;
+}
+
+/* Safe area helpers for mobile & Capacitor WebView */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pt-mobile-safe-area {
+  padding-top: calc(max(env(safe-area-inset-top, 0px), 32px) + 8px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.safe-area-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* Hide scrollbar while preserving smooth scrolling */
+.no-scrollbar::-webkit-scrollbar,
+.messages-viewport::-webkit-scrollbar,
+.messages-viewport *::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+.no-scrollbar,
+.messages-viewport,
+.messages-viewport * {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+}
+
+/* Conditionally hide mobile bottom nav when actively chatting */
+body[data-hide-bottom-nav="true"] nav.lg\:hidden {
+  display: none !important;
+}
+
+body[data-hide-bottom-nav="true"] .messages-layout-container {
+  padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+}
+
+/* OTP digits are painted on a sibling span above the input.
+   Android WebView (and some Chromium input layers) do not reliably paint
+   controlled <input> glyphs, and a native input layer can occlude a span
+   stacked underneath even when the input text is transparent. */
+.tb-otp-digit {
+  background-color: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.tb-otp-digit:focus-within,
+.tb-otp-digit.is-filled {
+  background-color: #ffffff;
+  border-color: #1677FF;
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.25);
+}
+
+.tb-otp-digit-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: center;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: transparent;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-text-security: none;
+}
+
+.tb-otp-digit-input::placeholder {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  opacity: 0;
+}
+
+.tb-otp-digit-input::selection {
+  color: transparent;
+  background: transparent;
+}
+
+.tb-otp-digit-value {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: #0f172a;
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1;
+  transform: translateZ(0);
+}
+
+@keyframes tb-otp-caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.tb-otp-digit:focus-within:not(.is-filled)::after {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  top: 50%;
+  width: 1.5px;
+  height: 1.35em;
+  background: #1677FF;
+  transform: translate(-50%, -50%);
+  animation: tb-otp-caret 1s steps(1) infinite;
+  pointer-events: none;
+}
+
+.dark .tb-otp-digit {
+  background-color: #1e293b;
+  border-color: #334155;
+}
+
+.dark .tb-otp-digit:focus-within,
+.dark .tb-otp-digit.is-filled {
+  background-color: #0f172a;
+  border-color: #3b82f6;
+}
+
+.dark .tb-otp-digit-value {
+  color: #ffffff;
+}
+

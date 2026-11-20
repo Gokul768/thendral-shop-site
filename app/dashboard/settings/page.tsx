@@ -1,81 +1,257 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useAuthStore } from "@/store/authStore";
 import { useShopStore } from "@/store/shopStore";
-import { generateReferralCode, reverseGeocode, updateShop, updateUser } from "@/lib/api";
+import {
+  reverseGeocode,
+  updateShop,
+  updateUserProfile,
+  getAuthMe,
+  getAuthSessions,
+  revokeAuthSession,
+  UserSession,
+  performServerLogout,
+} from "@/lib/api";
 import toast from "react-hot-toast";
 import api from "@/lib/api";
 import { ENDPOINTS } from "@/lib/endpoints";
 import {
   FiSun,
   FiMoon,
-  FiCopy,
   FiMail,
-  FiUser,
-  FiMapPin,
-  FiHome,
-  FiShare2,
-  FiCheck,
-  FiSave,
-  FiLoader,
-  FiGlobe,
   FiPhone,
+  FiCheck,
+  FiLoader,
+  FiChevronDown,
+  FiExternalLink,
+  FiMapPin,
+  FiNavigation,
+  FiLock,
+  FiShield,
+  FiArrowRight,
+  FiKey,
+  FiLogOut,
+  FiEdit2,
+  FiX,
+  FiRefreshCw,
 } from "react-icons/fi";
+import {
+  Building2,
+  CreditCard,
+  Headphones,
+  CheckCircle2,
+  Monitor,
+  Smartphone,
+} from "lucide-react";
 import { useTheme } from "next-themes";
-import { SidebarIcon } from "@/components/ui/SidebarIcon";
-import { useRouter } from "next/navigation";
-import { Card, CardHeader, CardBody } from "@/components/ui/Card";
-import { Button } from "@/components/ui/Button";
-import { Input, Textarea } from "@/components/ui/Input";
+import ShopServiceCatalog from "@/components/dashboard/ShopServiceCatalog";
+import ShopOperationsPanel from "@/components/dashboard/ShopOperationsPanel";
+import ShopReferralPanel from "@/components/dashboard/ShopReferralPanel";
 
-function debounce<T extends (...args: any[]) => void>(fn: T, delay: number) {
+function debounce<Args extends unknown[]>(fn: (...args: Args) => void, delay: number) {
   let timer: number;
-  return (...args: Parameters<T>) => {
+  return (...args: Args) => {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => fn(...args), delay);
   };
 }
 
+interface SuggestionItem {
+  description: string;
+  [key: string]: unknown;
+}
+
 const generateSessionToken = () =>
-  crypto?.randomUUID?.() ?? `sess_${Math.random().toString(36).slice(2)}_${Date.now()}`;
+  typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `sess_${Math.random().toString(36).slice(2)}_${Date.now()}`;
+
+interface StructuredAddress {
+  doorNo: string;
+  street: string;
+  locality: string;
+  city: string;
+  district: string;
+  state: string;
+  pincode: string;
+}
+
+function parseAddressString(addr: string): StructuredAddress {
+  if (!addr) {
+    return {
+      doorNo: "",
+      street: "",
+      locality: "",
+      city: "",
+      district: "",
+      state: "",
+      pincode: "",
+    };
+  }
+
+  const parts = addr.split(",").map((p) => p.trim()).filter(Boolean);
+
+  // Heuristic extraction of 6-digit Indian postal code
+  const pinMatch = addr.match(/\b\d{6}\b/);
+  const pincode = pinMatch ? pinMatch[0] : "";
+
+  return {
+    doorNo: parts[0] || "",
+    street: parts[1] || "",
+    locality: parts[2] || "",
+    city: parts[3] || "",
+    district: parts[4] || "",
+    state: parts[5] || "",
+    pincode: pincode,
+  };
+}
+
+function buildAddressString(parts: StructuredAddress): string {
+  return [
+    parts.doorNo,
+    parts.street,
+    parts.locality,
+    parts.city,
+    parts.district,
+    parts.state,
+    parts.pincode,
+  ]
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(", ");
+}
 
 export default function SettingsPage() {
   const { user } = useAuthStore();
-  const { shop, fetchShopByUser, setShop } = useShopStore();
+  const { shop, fetchShopByUser } = useShopStore();
 
   const [sessionToken] = useState(generateSessionToken);
   const [loading, setLoading] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    email: "",
-    shop_address: "",
-  });
-  const [lat, setLat] = useState<number | null>(null);
-  const [lng, setLng] = useState<number | null>(null);
-  const [suggestions, setSuggestions] = useState<any[]>([]);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [copySuccess, setCopySuccess] = useState(false);
-  const [hasChanges, setHasChanges] = useState(false);
-
-  const { resolvedTheme, setTheme } = useTheme();
-
-  const [referralCode, setReferralCode] = useState<string>("");
-  const [loadingReferralCode, setLoadingReferralCode] = useState(true);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
 
+  // Form State
+  const [shopName, setShopName] = useState("");
+  const [ownerName, setOwnerName] = useState("");
+  const [email, setEmail] = useState("");
+  const [addrParts, setAddrParts] = useState<StructuredAddress>({
+    doorNo: "",
+    street: "",
+    locality: "",
+    city: "",
+    district: "",
+    state: "",
+    pincode: "",
+  });
+  const [fullAddress, setFullAddress] = useState("");
 
-  const toggleTheme = () => {
-    setTheme(resolvedTheme === "light" ? "dark" : "light");
+  const [lat, setLat] = useState<number | null>(null);
+  const [lng, setLng] = useState<number | null>(null);
+  const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  // Theme support
+  const { resolvedTheme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
+
+  // Responsive breakpoint tracking to ensure only a single instance of ShopServiceCatalog mounts
+  const [isMobileView, setIsMobileView] = useState(false);
+
+  useEffect(() => {
+    const checkViewport = () => {
+      setIsMobileView(window.innerWidth < 768);
+    };
+    checkViewport();
+    window.addEventListener("resize", checkViewport);
+    return () => window.removeEventListener("resize", checkViewport);
+  }, []);
+
+  // Security Information Modal
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+
+  // Active Sessions State (GET /v2/auth/sessions)
+  const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState<boolean>(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+
+  const fetchActiveSessions = async () => {
+    setSessionsLoading(true);
+    setSessionsError(null);
+    try {
+      const res = await getAuthSessions();
+      if (res && res.success && Array.isArray(res.data)) {
+        setSessions(res.data);
+      } else if (Array.isArray(res)) {
+        setSessions(res);
+      } else {
+        setSessions([]);
+      }
+    } catch (err: unknown) {
+      console.warn("Could not load active sessions:", err);
+      setSessionsError("Failed to load active sessions");
+    } finally {
+      setSessionsLoading(false);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    if (revokingSessionId) return;
+    setRevokingSessionId(sessionId);
+    try {
+      const res = await revokeAuthSession(sessionId);
+      if (res && res.success) {
+        toast.success("Session revoked successfully");
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      } else {
+        toast.error(res?.message || "Failed to revoke session");
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to revoke session");
+    } finally {
+      setRevokingSessionId(null);
+    }
+  };
+
+  // Mobile Accordion state (all initially collapsed)
+  const [openAccordions, setOpenAccordions] = useState<{ [key: string]: boolean }>({
+    shopDetails: false,
+    contactDetails: false,
+    shopAddress: false,
+    bankDetails: false,
+    helpSupport: false,
+    accountSettings: false,
+  });
+
+  const toggleAccordion = (key: string) => {
+    setOpenAccordions((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   useEffect(() => {
+    setMounted(true);
+    const fetchLatestProfile = async () => {
+      try {
+        const res = await getAuthMe();
+        if (res?.success && res.data) {
+          useAuthStore.setState((prev) => ({
+            user: prev.user ? { ...prev.user, ...res.data } : res.data,
+          }));
+          setOwnerName(res.data.name || "");
+          setEmail(res.data.email_id || "");
+        }
+      } catch (err) {
+        console.warn("Could not load latest user profile:", err);
+      }
+    };
+    fetchLatestProfile();
+    fetchActiveSessions();
+  }, []);
+
+  // Hydrate from user & shop
+  useEffect(() => {
     if (user) {
-      setForm({
-        name: user.name || "",
-        email: user.email_id || "",
-        shop_address: shop?.address || "",
-      });
+      setOwnerName(user.name || "");
+      setEmail(user.email_id || "");
       if (user.id && !shop) {
         fetchShopByUser(user.id);
       }
@@ -84,70 +260,77 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (shop) {
-      setForm((prev) => ({ ...prev, shop_address: shop.address || "" }));
+      setShopName(shop.name || "");
+      const currentAddr = shop.address || "";
+      setFullAddress(currentAddr);
+      setAddrParts(parseAddressString(currentAddr));
       setLat(shop.latitude ?? null);
       setLng(shop.longitude ?? null);
     }
   }, [shop]);
 
-  useEffect(() => {
-    if (user && shop) {
-      const nameChanged = form.name !== user.name;
-      const emailChanged = form.email !== user.email_id;
-      const addressChanged = form.shop_address !== shop.address;
-      const coordsChanged = lat !== shop.latitude || lng !== shop.longitude;
-      setHasChanges(nameChanged || emailChanged || addressChanged || coordsChanged);
+  // Track if changes have been made
+  const hasChanges = useMemo(() => {
+    if (!user || !shop) return false;
+    const nameDiff = ownerName.trim() !== (user.name || "").trim();
+    const shopNameDiff = shopName.trim() !== (shop.name || "").trim();
+    const emailDiff = email.trim() !== (user.email_id || "").trim();
+    const addrDiff = fullAddress.trim() !== (shop.address || "").trim();
+    const coordsDiff = lat !== shop.latitude || lng !== shop.longitude;
+    return nameDiff || shopNameDiff || emailDiff || addrDiff || coordsDiff;
+  }, [ownerName, shopName, email, fullAddress, lat, lng, user, shop]);
+
+  // Derive avatar initials dynamically from user name or shop name
+  const nameForInitials = (ownerName || user?.name || shopName || shop?.name || "").trim();
+  const avatarInitials = useMemo(() => {
+    if (!nameForInitials) return "M";
+    const parts = nameForInitials.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
     }
-  }, [form, lat, lng, user, shop]);
+    return nameForInitials.slice(0, 2).toUpperCase();
+  }, [nameForInitials]);
 
-  useEffect(() => {
-    const loadReferralCode = async () => {
-      if (!user?.id) return;
+  // Synchronize fullAddress whenever structured parts change in edit mode
+  const handleAddrPartChange = (field: keyof StructuredAddress, value: string) => {
+    setAddrParts((prev) => {
+      const updated = { ...prev, [field]: value };
+      const built = buildAddressString(updated);
+      setFullAddress(built);
+      return updated;
+    });
+  };
 
-      setLoadingReferralCode(true);
-      try {
-        const code = await generateReferralCode();
-        setReferralCode(code);
-      } catch (err) {
-        console.error("Failed to load referral code:", err);
-        toast.error("Could not load referral code");
-        setReferralCode("");
-      } finally {
-        setLoadingReferralCode(false);
-      }
-    };
-
-    if (user?.id) {
-      loadReferralCode();
-    }
-  }, [user?.id]);
-
-  const fetchAutocomplete = useCallback(
-    debounce(async (query: string) => {
-      if (!user?.id) return;
-
-      const { data } = await api.get(ENDPOINTS.MAPS.PLACE, {
-        params: {
-          id: user.id,
-          query,
-          session_token: sessionToken,
-        },
-      });
-
-      const preds = data?.predictions || [];
-      setSuggestions(preds);
-      setShowSuggestions(preds.length > 0);
-    }, 500),
-    [sessionToken, user?.id],
+  // Autocomplete
+  const fetchAutocomplete = useMemo(
+    () =>
+      debounce(async (query: string) => {
+        if (!user?.id) return;
+        try {
+          const { data } = await api.get(ENDPOINTS.MAPS.PLACE, {
+            params: {
+              id: user.id,
+              query,
+              session_token: sessionToken,
+            },
+          });
+          const preds = (data?.predictions || []) as SuggestionItem[];
+          setSuggestions(preds);
+          setShowSuggestions(preds.length > 0);
+        } catch (e) {
+          console.error("Autocomplete error:", e);
+        }
+      }, 500),
+    [sessionToken, user?.id]
   );
 
-  const handleAddressChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const value = e.target.value;
-    setForm((prev) => ({ ...prev, shop_address: value }));
+  const handleAddressTextChange = (value: string) => {
+    setFullAddress(value);
+    setAddrParts(parseAddressString(value));
     setLat(null);
     setLng(null);
 
-    if (value.trim().length < 10) {
+    if (value.trim().length < 8) {
       setSuggestions([]);
       setShowSuggestions(false);
       return;
@@ -155,9 +338,10 @@ export default function SettingsPage() {
     fetchAutocomplete(value.trim());
   };
 
-  const selectSuggestion = async (item: any) => {
+  const selectSuggestion = async (item: SuggestionItem) => {
     const baseAddress = item.description;
-    setForm((prev) => ({ ...prev, shop_address: baseAddress }));
+    setFullAddress(baseAddress);
+    setAddrParts(parseAddressString(baseAddress));
     setShowSuggestions(false);
     setSuggestions([]);
 
@@ -171,20 +355,19 @@ export default function SettingsPage() {
         setLng(loc.lng);
         toast.success("✓ Location coordinates confirmed");
       }
-    } catch (err) {
-      toast.error("Could not get coordinates");
+    } catch {
+      toast.error("Could not fetch geocoordinates");
     }
   };
 
-
+  // Reverse Geocode from current GPS
   const detectCurrentLocation = () => {
     if (!navigator.geolocation || !user?.id) {
-      toast.error("Geolocation not supported");
+      toast.error("Geolocation is not supported on this device");
       return;
     }
 
     setLoading(true);
-
     navigator.geolocation.getCurrentPosition(
       async (position) => {
         const latitude = position.coords.latitude;
@@ -192,760 +375,2013 @@ export default function SettingsPage() {
 
         try {
           const data = await reverseGeocode(user?.id, latitude, longitude);
-
-          const address =
-            data?.results?.[0]?.formatted_address || "";
+          const address = data?.results?.[0]?.formatted_address || "";
 
           if (!address) {
-            toast.error("Unable to detect address");
+            toast.error("Unable to detect physical address");
             return;
           }
 
-          setForm((prev) => ({
-            ...prev,
-            shop_address: address,
-          }));
-
+          setFullAddress(address);
+          setAddrParts(parseAddressString(address));
           setLat(latitude);
           setLng(longitude);
-
           setSuggestions([]);
           setShowSuggestions(false);
-
-          toast.success("✓ Location detected");
-        } catch (err: any) {
-          toast.error(err.message || "Failed to fetch address");
+          toast.success("✓ Current GPS location detected");
+        } catch (err: unknown) {
+          const msg =
+            err instanceof Error ? err.message : "Failed to reverse geocode location";
+          toast.error(msg);
         } finally {
           setLoading(false);
         }
       },
       (error) => {
         setLoading(false);
-
         if (error.code === 1) {
-          toast.error("Location permission denied");
+          toast.error("Location permission denied. Please allow GPS access.");
         } else {
-          toast.error("Unable to detect location");
+          toast.error("Unable to retrieve device location");
         }
       },
-      {
-        enableHighAccuracy: true,
-        timeout: 10000,
-      }
+      { enableHighAccuracy: true, timeout: 10000 }
     );
   };
 
-  const referralLink = referralCode
-    ? `${process.env.NEXT_PUBLIC_REFERRAL_URL}/${referralCode}`
-    : "";
-
-  const referralMessage = referralCode
-    ? `Join me on Thendral Booking! Use my referral code: ${referralCode}\nOr click this link: ${referralLink}`
-    : "";
-
-  const copyCodeToClipboard = async () => {
-    if (!referralCode) return;
-    try {
-      await navigator.clipboard.writeText(referralCode);
-      setCopySuccess(true);
-      toast.success("Referral code copied!");
-      setTimeout(() => setCopySuccess(false), 2000);
-    } catch (err) {
-      toast.error("Failed to copy code");
-    }
-  };
-
-  const handleNativeShare = async () => {
-    if (!referralCode) return;
-
-    const shareData = {
-      title: "Join Thendral Booking",
-      text: referralMessage,
-      url: referralLink,
-    };
-
-    if (navigator.share) {
-      try {
-        await navigator.share(shareData);
-        toast.success("Shared successfully!");
-      } catch (err: any) {
-        if (err.name !== "AbortError") {
-          console.error("Share failed:", err);
-          fallbackCopy();
-        }
-      }
-    } else {
-      fallbackCopy();
-    }
-  };
-
-  const fallbackCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(referralMessage);
-      toast("Link copied to clipboard (native share not supported)", {
-        icon: "📋",
-        duration: 5000,
-      });
-    } catch (err) {
-      toast.error("Could not copy message");
-    }
-  };
-
-
-  const handleSave = async () => {
+  // Save changes
+  const handleSave = async (): Promise<boolean> => {
     if (!user || !shop) {
-      toast.error("No user/shop data found");
-      return;
+      toast.error("No merchant record active");
+      return false;
     }
 
-    if (form.shop_address !== shop.address && (lat === null || lng === null)) {
-      toast.error("Please select a valid shop address");
-      return;
+    const nextShopName = shopName.trim();
+    const nextOwnerName = ownerName.trim();
+    const nextEmail = email.trim();
+    const currentAddrString = fullAddress.trim() || buildAddressString(addrParts);
+
+    const userChanged =
+      nextOwnerName !== (user.name || "").trim() ||
+      nextEmail !== (user.email_id || "").trim();
+    const shopNameChanged = nextShopName !== (shop.name || "").trim();
+    const addressChanged =
+      currentAddrString !== (shop.address || "").trim() ||
+      lat !== shop.latitude ||
+      lng !== shop.longitude;
+
+    if (!userChanged && !shopNameChanged && !addressChanged) {
+      toast.error("No changes to save");
+      return false;
     }
+
+    if ((shopNameChanged || addressChanged) && !nextShopName) {
+      toast.error("Shop Name cannot be empty");
+      return false;
+    }
+
+    if (userChanged && !nextOwnerName) {
+      toast.error("Proprietor Name cannot be empty");
+      return false;
+    }
+
+    if ((shopNameChanged || addressChanged) && !currentAddrString) {
+      toast.error("Shop Address is required");
+      return false;
+    }
+
+    if (addressChanged && (typeof lat !== "number" || typeof lng !== "number")) {
+      toast.error("Select the address from Google Places so latitude and longitude can be saved.");
+      return false;
+    }
+
+    const nextLat = typeof lat === "number" ? lat : shop.latitude;
+    const nextLng = typeof lng === "number" ? lng : shop.longitude;
 
     setLoading(true);
+    let userSaved = false;
+    let shopSaved = false;
+    let verifiedAddress: string | null = null;
+    let userError: string | null = null;
+    let shopError: string | null = null;
 
     try {
-      // 1️⃣ Update user
-      await updateUser(user.id, {
-        name: form.name,
-        email_id: form.email,
-      });
+      if (userChanged) {
+        try {
+          await updateUserProfile({
+            name: nextOwnerName,
+            email_id: nextEmail,
+          });
+          userSaved = true;
+          useAuthStore.setState({
+            user: { ...user, name: nextOwnerName, email_id: nextEmail },
+          });
+        } catch (err: unknown) {
+          userError =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : "Failed to update proprietor details";
+        }
+      }
 
-      // 2️⃣ Update shop
-      await updateShop(shop.id, {
-        name: shop.name,
-        address: form.shop_address,
-        latitude: lat ?? shop.latitude,
-        longitude: lng ?? shop.longitude,
-      });
-      useAuthStore.setState({
-        user: { ...user, name: form.name, email_id: form.email },
-      });
+      if (shopNameChanged || addressChanged) {
+        try {
+          await updateShop(shop.id, {
+            name: nextShopName,
+            address: currentAddrString,
+            latitude: nextLat,
+            longitude: nextLng,
+          });
+          shopSaved = true;
+        } catch (err: unknown) {
+          shopError =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : "Failed to update shop";
+        }
+      }
 
-      setShop({
-        ...shop,
-        address: form.shop_address,
-        latitude: lat ?? shop.latitude,
-        longitude: lng ?? shop.longitude,
-      });
+      if (shopSaved) {
+        try {
+          await fetchShopByUser(user.id);
+          const confirmed = useShopStore.getState().shop;
+          if (confirmed) {
+            verifiedAddress = (confirmed.address || "").trim();
+            setShopName(confirmed.name || nextShopName);
+            setFullAddress(confirmed.address || currentAddrString);
+            setAddrParts(parseAddressString(confirmed.address || currentAddrString));
+            setLat(typeof confirmed.latitude === "number" ? confirmed.latitude : nextLat);
+            setLng(typeof confirmed.longitude === "number" ? confirmed.longitude : nextLng);
+          }
+        } catch (err: unknown) {
+          const msg =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : "Failed to refresh shop profile";
+          toast.error(`Shop update saved, but profile refresh failed: ${msg}`);
+        }
 
-      setHasChanges(false);
+        if (addressChanged) {
+          if (verifiedAddress && verifiedAddress === currentAddrString) {
+            toast.success("Shop address updated.");
+          } else if (verifiedAddress) {
+            toast.error(
+              `Shop update succeeded, but the saved address is "${verifiedAddress}", not the selected address.`,
+            );
+          }
+        } else if (shopNameChanged) {
+          toast.success("Shop details updated.");
+        }
+      }
 
-      toast.success("✓ Settings updated successfully");
-    } catch (err: any) {
-      toast.error(err.message || "Failed to save changes");
+      if (userSaved && !addressChanged && !shopNameChanged) {
+        toast.success("Proprietor details updated.");
+      }
+
+      if (userError) {
+        toast.error(
+          shopSaved
+            ? `Shop address saved, but proprietor update failed: ${userError}`
+            : userError,
+        );
+      }
+      if (shopError) {
+        toast.error(
+          userSaved ? `Proprietor updated, but shop update failed: ${shopError}` : shopError,
+        );
+      }
+
+      const addressVerified = !addressChanged || verifiedAddress === currentAddrString;
+      const allOk =
+        (!userChanged || userSaved) &&
+        (!(shopNameChanged || addressChanged) || shopSaved) &&
+        addressVerified;
+
+      if (allOk) {
+        setIsEditing(false);
+      }
+      return allOk;
     } finally {
       setLoading(false);
     }
   };
 
+  const handleDiscard = () => {
+    if (user && shop) {
+      setShopName(shop.name || "");
+      setOwnerName(user.name || "");
+      setEmail(user.email_id || "");
+      const origAddr = shop.address || "";
+      setFullAddress(origAddr);
+      setAddrParts(parseAddressString(origAddr));
+      setLat(shop.latitude ?? null);
+      setLng(shop.longitude ?? null);
+    }
+    setIsEditing(false);
+  };
+
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    await performServerLogout();
+  };
 
   if (!user) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-950">
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-green-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-400">Please login first</p>
+          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#1677FF] mx-auto mb-4" />
+          <p className="text-slate-600 dark:text-slate-400 font-medium">Loading Merchant Console...</p>
         </div>
       </div>
     );
   }
-  const logout = useAuthStore((state) => state.logout);
-  const router = useRouter();
-  const handlelogout = () => {
-    logout();
-    router.push("/login");
-  }
 
-  const renderDesktopLayout = () => (
-    <>
-      <div className="hidden md:block max-w-5xl py-6 px-4 sm:px-6">
-        {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Settings</h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">Manage your account and preferences</p>
-        </div>
+  const displayShopId = shop?.shop_id || "—";
+  const displayShopName = shopName || shop?.name || "Shop";
+  const displayOwnerName = ownerName || user?.name || "Proprietor";
+  const displayAddress = fullAddress || shop?.address || "No address configured";
+  const displayPincode = addrParts.pincode || "—";
 
-        <div className="space-y-6">
-          {/* Theme Toggle */}
-          <Card className="p-5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-gray-100 dark:bg-gray-700 rounded-lg">
-                  <FiGlobe className="w-5 h-5 text-gray-600 dark:text-gray-300" />
+  // Light / Dark Segmented Switch
+  const renderThemeSwitch = (showLabel = true) => (
+    <div className="inline-flex items-center gap-2">
+      {showLabel && (
+        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Appearance</span>
+      )}
+      <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
+        <button
+          type="button"
+          onClick={() => setTheme("light")}
+          className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+            mounted && resolvedTheme === "light"
+              ? "bg-white text-slate-900 shadow-xs"
+              : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+          }`}
+        >
+          <FiSun className="w-3.5 h-3.5 text-amber-500" />
+          <span>Light</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTheme("dark")}
+          className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+            mounted && resolvedTheme === "dark"
+              ? "bg-[#1677FF] text-white shadow-xs"
+              : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+          }`}
+        >
+          <FiMoon className="w-3.5 h-3.5" />
+          <span>Dark</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 pb-20">
+      {/* =========================================================================
+          DESKTOP VIEW MODE
+          ========================================================================= */}
+      {!isEditing && (
+        <div className="hidden md:block max-w-7xl mx-auto px-6 pt-6">
+          {/* Top Appearance Bar */}
+          <div className="flex items-center justify-end mb-5">
+            <div>{renderThemeSwitch()}</div>
+          </div>
+
+          {/* Hero Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 mb-6 shadow-xs flex items-center justify-between">
+            <div className="flex items-center gap-5">
+              {/* Static Avatar */}
+              <div className="relative">
+                <div className="w-16 h-16 rounded-2xl bg-[#1677FF] flex items-center justify-center text-white text-2xl font-bold tracking-tight shadow-md shadow-blue-500/20">
+                  {avatarInitials}
+                </div>
+                <div
+                  className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 flex items-center justify-center text-white text-[10px]"
+                  title="Verified Account"
+                >
+                  <FiCheck className="stroke-[3]" />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-3">
+                  <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+                    {displayShopName}
+                  </h1>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Verified Merchant
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {displayOwnerName}
+                  </span>
+                  <span>•</span>
+                  <span>ID: {displayShopId}</span>
+                  <span>•</span>
+                  <span className="text-[#1677FF] font-medium">Multi-Service Merchant</span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#1677FF] hover:bg-[#0958d9] text-white text-sm font-semibold rounded-xl shadow-xs transition-all active:scale-[0.98]"
+            >
+              <FiEdit2 className="w-4 h-4" />
+              <span>Edit Profile</span>
+            </button>
+          </div>
+
+          {/* 2-Column Grid (6 Structured Cards) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Card 1: Shop Details */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <Building2 className="w-5 h-5 text-[#1677FF]" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Shop Details</h2>
+                </div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  REGISTERED ENTITY
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-y-5 gap-x-4 pt-5">
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1">Shop Name</p>
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                    {displayShopName}
+                  </p>
                 </div>
                 <div>
-                  <h3 className="font-medium text-gray-900 dark:text-white">Theme</h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Light or dark mode</p>
+                  <p className="text-xs font-medium text-slate-400 mb-1">Shop ID</p>
+                  <p className="text-sm font-semibold font-mono text-slate-800 dark:text-slate-200">
+                    {displayShopId}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1">Owner Name</p>
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                    {displayOwnerName}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1">Service Platform</p>
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                    Multi-Service Portal
+                  </p>
                 </div>
               </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={toggleTheme}
-                aria-label={resolvedTheme === "light" ? "Switch to dark mode" : "Switch to light mode"}
-              >
-                {resolvedTheme === "light" ? <FiMoon className="w-5 h-5" /> : <FiSun className="w-5 h-5 text-yellow-500" />}
-              </Button>
+              <ShopOperationsPanel />
             </div>
-          </Card>
 
-          {/* Personal Information */}
-          <Card>
-            <CardHeader className="flex items-center gap-3">
-              <div className="p-2 bg-blue-100 dark:bg-blue-900/30 rounded-lg">
-                <FiUser className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-              </div>
-              <h3 className="font-medium text-gray-900 dark:text-white">Personal Information</h3>
-            </CardHeader>
-
-            <CardBody className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Input
-                  label="Full Name"
-                  value={form.name}
-                  onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                  placeholder="Your full name"
-                />
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Mobile Number</label>
-                    <div className={`flex items-center gap-1 ${user.mobile_verified ? 'text-green-600 dark:text-green-400' : 'text-amber-600 dark:text-amber-400'}`}>
-                      {user.mobile_verified ? (
-                        <>
-                          <SidebarIcon src="/assets/icons/ic_verified.svg" size={20} alt="Verified" />
-                          <span className="text-xs font-medium">Verified</span>
-                        </>
-                      ) : (
-                        <>
-                          <SidebarIcon src="/assets/icons/ic_not_verified.svg" size={20} alt="Unverified" />
-                          <span className="text-xs font-medium">Unverified</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <Input
-                    value={user.mobile_number}
-                    disabled
-                    leftIcon={<FiPhone className="w-4 h-4" />}
-                    className="bg-gray-50 dark:bg-gray-700/50 cursor-not-allowed"
-                  />
-                  {!user.mobile_verified && (
-                    <p className="text-xs text-amber-600 dark:text-amber-400">
-                      Mobile number verification required for full access
-                    </p>
-                  )}
+            {/* Card 2: Contact Details */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <FiPhone className="w-5 h-5 text-[#1677FF]" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Contact Details</h2>
                 </div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  AUTHENTICATION
+                </span>
               </div>
-
-              <div className="space-y-1.5">
+              <div className="space-y-4 pt-5">
                 <div className="flex items-center justify-between">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Email Address</label>
-                  <div className={`flex items-center gap-1 ${user.email_verified ? 'text-green-600 dark:text-green-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                  <div>
+                    <p className="text-xs font-medium text-slate-400">Registered Mobile Number</p>
+                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                      {user.mobile_number || "—"}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Read-only KYC bound</p>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Verified
+                  </span>
+                </div>
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-medium text-slate-400">Email Address</p>
+                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                      {email || user.email_id || "—"}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
                     {user.email_verified ? (
-                      <>
-                        <SidebarIcon src="/assets/icons/ic_verified.svg" size={20} alt="Verified" />
-                        <span className="text-xs font-medium">Verified</span>
-                      </>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Verified
+                      </span>
                     ) : (
-                      <>
-                        <SidebarIcon src="/assets/icons/ic_not_verified.svg" size={18} alt="Unverified" />
-                        <span className="text-xs font-medium">Unverified</span>
-                      </>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 border border-slate-200 dark:border-slate-700">
+                        Unverified
+                      </span>
                     )}
                   </div>
                 </div>
-                <Input
-                  type="email"
-                  value={form.email}
-                  onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
-                  placeholder="your.email@example.com"
-                  error={!user.email_verified ? "Please verify your email for important notifications" : undefined}
-                />
               </div>
-            </CardBody>
-          </Card>
+            </div>
 
-          {/* Shop Information */}
-          <Card>
-            <CardHeader className="flex items-center gap-3">
-              <div className="p-2 bg-green-100 dark:bg-green-900/30 rounded-lg">
-                <FiHome className="w-5 h-5 text-green-600 dark:text-green-400" />
+            {/* Card 3: Shop Address */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <FiMapPin className="w-5 h-5 text-[#1677FF]" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Shop Address</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1677FF] hover:text-[#0958d9]"
+                >
+                  <FiEdit2 className="w-3.5 h-3.5" />
+                  <span>Edit Address</span>
+                </button>
               </div>
-              <h3 className="font-medium text-gray-900 dark:text-white">Shop Information</h3>
-            </CardHeader>
-
-            <CardBody>
-              <div className="space-y-2">
-                <Textarea
-                  label="Shop Address"
-                  value={form.shop_address}
-                  onChange={handleAddressChange}
-                  placeholder="Start typing your shop address... (minimum 10 characters)"
-                  rows={3}
-                  className="resize-none"
-                />
-
-                {showSuggestions && suggestions.length > 0 && (
-                  <div className="z-10 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg max-h-60 overflow-y-auto">
-                    {suggestions.map((item, i) => (
-                      <div
-                        key={i}
-                        className="px-3 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer border-b border-gray-100 dark:border-gray-700 last:border-0"
-                        onClick={() => selectSuggestion(item)}
-                      >
-                        <div className="flex items-start gap-2">
-                          <FiMapPin className="w-4 h-4 text-gray-400 mt-0.5 flex-shrink-0" />
-                          <span className="text-gray-700 dark:text-gray-300 text-sm">{item.description}</span>
-                        </div>
-                      </div>
-                    ))}
+              <div className="pt-5 space-y-3">
+                <div>
+                  <p className="text-xs font-medium text-slate-400 mb-1">Complete Shop Address</p>
+                  <p className="text-sm font-medium leading-relaxed text-slate-700 dark:text-slate-300">
+                    {displayAddress}
+                  </p>
+                </div>
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-medium text-slate-400">Pincode: </span>
+                    <span className="text-sm font-semibold font-mono text-slate-900 dark:text-white">
+                      {displayPincode}
+                    </span>
                   </div>
-                )}
-
-                {lat !== null && lng !== null && (
-                  <div className="mt-2 flex items-center gap-2 text-sm text-green-600 dark:text-green-400">
-                    <FiCheck className="w-4 h-4" />
-                    <span>Location coordinates captured</span>
-                  </div>
-                )}
-              </div>
-            </CardBody>
-          </Card>
-
-          {/* Referral Section */}
-          <Card>
-            <CardHeader>
-              <h3 className="font-medium text-gray-900 dark:text-white mb-1">Referral</h3>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Invite friends and grow together
-              </p>
-            </CardHeader>
-
-            <CardBody className="space-y-4">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Your Code</span>
-                  {referralCode && (
-                    <span className="text-xs px-2 py-1 bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-300 rounded-full">
-                      Active
+                  {lat !== null && lng !== null && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+                      <FiCheck className="w-3.5 h-3.5" />
+                      Geo-synchronized
                     </span>
                   )}
                 </div>
+              </div>
+            </div>
 
-                <div className="flex items-center gap-3">
-                  <div className="flex-1 px-4 py-3 bg-gray-50 dark:bg-gray-800/50 border border-gray-300 dark:border-gray-600 rounded-lg min-w-0">
-                    {loadingReferralCode ? (
-                      <div className="flex items-center gap-2">
-                        <FiLoader className="w-4 h-4 animate-spin text-gray-400" />
-                        <span className="text-gray-500 dark:text-gray-400 text-sm">Loading...</span>
+            {/* Card 4: Bank & UPI Details */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-2.5">
+                    <CreditCard className="w-5 h-5 text-[#1677FF]" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Bank & UPI Details
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                    Not Configured
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-y-4 gap-x-4 pt-5">
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-0.5">Account Holder</p>
+                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-0.5">Bank Name</p>
+                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-0.5">Account Number</p>
+                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-0.5">IFSC Code</p>
+                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-slate-400 mb-0.5">UPI ID</p>
+                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
+                  </div>
+                </div>
+              </div>
+              <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800">
+                <a
+                  href="/dashboard/wallet"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1677FF] hover:underline"
+                >
+                  <span>Manage Account in Wallet</span>
+                  <FiArrowRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+
+            {/* Card 5: Help & Support */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-2.5">
+                    <Headphones className="w-5 h-5 text-[#1677FF]" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">Help & Support</h2>
+                  </div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    MERCHANT DESK
+                  </span>
+                </div>
+                <div className="space-y-3 pt-5">
+                  <a
+                    href="mailto:support@thendralbooking.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-between p-3 rounded-xl border border-slate-100 dark:border-slate-800 hover:border-slate-200 dark:hover:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 transition-colors"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 flex items-center justify-center text-[#1677FF]">
+                        <FiMail className="w-4 h-4" />
                       </div>
-                    ) : referralCode ? (
-                      <code className="font-mono text-gray-900 dark:text-white text-base font-semibold break-all">
-                        {referralCode}
-                      </code>
-                    ) : (
-                      <span className="text-gray-500 dark:text-gray-400 text-sm">Not available</span>
-                    )}
+                      <div>
+                        <p className="text-xs text-slate-400">Company Email</p>
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          support@thendralbooking.com
+                        </p>
+                      </div>
+                    </div>
+                    <FiExternalLink className="w-4 h-4 text-slate-400" />
+                  </a>
+
+                  <a
+                    href="tel:18002448899"
+                    className="flex items-center justify-between p-3 rounded-xl border border-slate-100 dark:border-slate-800 hover:border-slate-200 dark:hover:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 transition-colors"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 flex items-center justify-center text-[#1677FF]">
+                        <FiPhone className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-xs text-slate-400">Company Contact Number</p>
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          +91 1800-244-8899 / 044-2819-0120
+                        </p>
+                      </div>
+                    </div>
+                    <FiPhone className="w-4 h-4 text-slate-400" />
+                  </a>
+                </div>
+              </div>
+
+              <ShopReferralPanel />
+            </div>
+
+            {/* Card 6: Account Settings */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <FiShield className="w-5 h-5 text-[#1677FF]" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Account Settings</h2>
+                </div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  SECURITY
+                </span>
+              </div>
+              <div className="space-y-4 pt-5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500">
+                      <FiKey className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Access Security
+                      </p>
+                      <p className="text-xs text-slate-400">Authentication is managed via OTP</p>
+                    </div>
+                  </div>
+                  <span className="px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-500 text-xs font-semibold rounded-lg">
+                    OTP Protected
+                  </span>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl border border-red-200 dark:border-red-900/40 bg-red-50 dark:bg-red-950/20 flex items-center justify-center text-red-600">
+                      <FiLogOut className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Terminate Session
+                      </p>
+                      <p className="text-xs text-slate-400">Sign out from this terminal securely</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    disabled={isLoggingOut}
+                    className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors shadow-xs disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {isLoggingOut ? <FiLoader className="w-3.5 h-3.5 animate-spin" /> : null}
+                    <span>{isLoggingOut ? "Signing Out..." : "Log Out"}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Services We Provide */}
+          <div className="mt-6">
+            {!isMobileView && <ShopServiceCatalog />}
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          DESKTOP EDIT MODE
+          ========================================================================= */}
+      {isEditing && (
+        <div className="hidden md:block max-w-7xl mx-auto px-6 pt-6">
+          {/* Top Breadcrumb & Actions */}
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
+              <span>Merchant Portal</span>
+              <span>&gt;</span>
+              <span>Merchant Profile</span>
+              <span>&gt;</span>
+              <span className="text-[#1677FF] font-semibold">Edit Mode</span>
+            </div>
+            <div className="flex items-center gap-3">
+              {renderThemeSwitch()}
+              <button
+                type="button"
+                onClick={handleDiscard}
+                className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#1677FF] hover:bg-[#0958d9] text-white text-xs font-semibold rounded-xl shadow-xs transition-colors disabled:opacity-60"
+              >
+                {loading ? <FiLoader className="w-3.5 h-3.5 animate-spin" /> : <FiCheck className="w-3.5 h-3.5" />}
+                <span>Save Changes</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Heading */}
+          <div className="mb-6">
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                Edit Profile
+              </h1>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] border border-blue-200 dark:border-blue-800">
+                EDITING LIVE
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Update shop identity, operator credentials, and operational tax address. Changes sync to customer booking invoices immediately.
+            </p>
+          </div>
+
+          {/* 2-Column Layout */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Left 8 Cols: Main Form */}
+            <div className="lg:col-span-8 space-y-6">
+              {/* Card 1: Shop & Owner Identity */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-6">
+                  <div className="flex items-center gap-2.5">
+                    <Building2 className="w-5 h-5 text-[#1677FF]" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Shop &amp; Owner Identity
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] border border-blue-100 dark:border-blue-900/50">
+                    Secured Node
+                  </span>
+                </div>
+
+                {/* Avatar Display (No Upload) */}
+                <div className="flex items-center gap-5 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 mb-6">
+                  <div className="w-16 h-16 rounded-2xl bg-[#1677FF] flex items-center justify-center text-white text-2xl font-bold tracking-tight shadow-md shadow-blue-500/20 shrink-0">
+                    {avatarInitials}
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Store Logo &amp; Brand Display
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      System Verified Avatar ({avatarInitials}) • KYC Locked for public trust
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                  {/* Shop ID */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Merchant Code / Shop ID
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={displayShopId}
+                        disabled
+                        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-mono font-semibold text-slate-500 dark:text-slate-400 cursor-not-allowed pr-9"
+                      />
+                      <FiLock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3" />
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1">System-assigned permanent identifier</p>
                   </div>
 
-                  {referralCode && (
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <Button
-                        variant="secondary"
-                        onClick={copyCodeToClipboard}
-                        title="Copy referral code"
-                      >
-                        {copySuccess ? <FiCheck className="w-5 h-5" /> : <FiCopy className="w-5 h-5" />}
-                      </Button>
+                  {/* Shop Name */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Shop / Trade Name <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={shopName}
+                      onChange={(e) => setShopName(e.target.value)}
+                      placeholder="Enter shop name"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1677FF]"
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">Printed at top of customer acknowledgment receipts</p>
+                  </div>
 
-                      <Button
-                        onClick={handleNativeShare}
-                        title="Share via WhatsApp, Telegram, Email..."
-                        disabled={loadingReferralCode}
-                      >
-                        <FiShare2 className="w-5 h-5" />
-                      </Button>
+                  {/* Owner Name */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Registered Proprietor Name <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={ownerName}
+                      onChange={(e) => setOwnerName(e.target.value)}
+                      placeholder="Enter proprietor name"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1677FF]"
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">Must match government PAN and Aadhaar records</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card 2: Contact Verification */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-6">
+                  <div className="flex items-center gap-2.5">
+                    <FiPhone className="w-5 h-5 text-[#1677FF]" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Contact Verification
+                    </h2>
+                  </div>
+                  <span className="text-xs text-slate-400">Official channels for OTP &amp; alerts</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                  {/* Mobile Number */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Primary Mobile Number
+                      </label>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[#1677FF]">
+                        KYC Bound - Read-only
+                      </span>
                     </div>
-                  )}
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={user.mobile_number || "—"}
+                        disabled
+                        className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-slate-500 cursor-not-allowed pr-9"
+                      />
+                      <FiLock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3" />
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      To change this number, raise a verified ticket via Central Helpdesk.
+                    </p>
+                  </div>
+
+                  {/* Email */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Business Billing Email <span className="text-red-500">*</span>
+                      </label>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="Enter business billing email"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1677FF] pr-9"
+                      />
+                      <FiMail className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3" />
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Used for official notifications and invoicing.
+                    </p>
+                  </div>
                 </div>
               </div>
 
-              {referralCode && (
-                <p className="text-xs text-gray-500 dark:text-gray-400 italic">
-                  Tap share icon to send via WhatsApp, Telegram, Email, etc.
+              {/* Card 3: Registered Physical Shop Address */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-6">
+                  <div className="flex items-center gap-2.5">
+                    <FiMapPin className="w-5 h-5 text-[#1677FF]" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Registered Physical Shop Address
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                    GST Jurisdiction: TN-COI
+                  </span>
+                </div>
+
+                {/* Autocomplete & GPS Action Bar */}
+                <div className="mb-5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Search Address via Google Places or Use GPS
+                    </label>
+                    <button
+                      type="button"
+                      onClick={detectCurrentLocation}
+                      disabled={loading}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] hover:bg-blue-100 text-xs font-semibold transition-colors disabled:opacity-50"
+                    >
+                      <FiNavigation className="w-3.5 h-3.5" />
+                      <span>Use Current GPS Location</span>
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={fullAddress}
+                      onChange={(e) => handleAddressTextChange(e.target.value)}
+                      placeholder="Start typing shop address to autocomplete..."
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1677FF]"
+                    />
+                    {showSuggestions && suggestions.length > 0 && (
+                      <div className="absolute z-50 left-0 right-0 mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl max-h-56 overflow-y-auto">
+                        {suggestions.map((item, idx) => (
+                          <div
+                            key={idx}
+                            onClick={() => selectSuggestion(item)}
+                            className="px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer border-b border-slate-100 dark:border-slate-700/50 last:border-b-0 flex items-center gap-2"
+                          >
+                            <FiMapPin className="w-3.5 h-3.5 text-[#1677FF] shrink-0" />
+                            <span className="truncate">{item.description}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Structured Breakdown Fields */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Door / Shop No. <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={addrParts.doorNo}
+                      onChange={(e) => handleAddrPartChange("doorNo", e.target.value)}
+                      placeholder="e.g. No. 16/40"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:ring-2 focus:ring-[#1677FF] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Street Address / Road Name <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={addrParts.street}
+                      onChange={(e) => handleAddrPartChange("street", e.target.value)}
+                      placeholder="e.g. Kamatchi Nagar 3rd Street Extension"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:ring-2 focus:ring-[#1677FF] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Area / Locality / Landmark
+                    </label>
+                    <input
+                      type="text"
+                      value={addrParts.locality}
+                      onChange={(e) => handleAddrPartChange("locality", e.target.value)}
+                      placeholder="e.g. Om Sakthi Nagar, Kulathupalayam"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:ring-2 focus:ring-[#1677FF] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      City / Town <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={addrParts.city}
+                      onChange={(e) => handleAddrPartChange("city", e.target.value)}
+                      placeholder="e.g. Coimbatore"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:ring-2 focus:ring-[#1677FF] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      District
+                    </label>
+                    <input
+                      type="text"
+                      value={addrParts.district}
+                      onChange={(e) => handleAddrPartChange("district", e.target.value)}
+                      placeholder="e.g. Coimbatore District"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:ring-2 focus:ring-[#1677FF] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      State
+                    </label>
+                    <input
+                      type="text"
+                      value={addrParts.state}
+                      onChange={(e) => handleAddrPartChange("state", e.target.value)}
+                      placeholder="e.g. Tamil Nadu"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:ring-2 focus:ring-[#1677FF] outline-none"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Postal PIN Code <span className="text-red-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={addrParts.pincode}
+                        onChange={(e) => handleAddrPartChange("pincode", e.target.value)}
+                        placeholder="641042"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-mono focus:ring-2 focus:ring-[#1677FF] outline-none pr-9"
+                      />
+                      <FiMapPin className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5" />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs text-slate-500">
+                  <FiCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Address integrity is validated against India Post database automatically when saving.</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Right 4 Cols: Side Information Cards */}
+            <div className="lg:col-span-4 space-y-6">
+              {/* Card 1: Bank & Payout Details */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 text-[#1677FF]" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Bank &amp; Payout Details
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[#1677FF]">
+                    Protected Flow
+                  </span>
+                </div>
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/40 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Bank accounts, IFSC bindings, and UPI Virtual Payment Addresses (VPA) are strictly managed via your <strong>Merchant Wallet</strong>. Payout routing cannot be edited within this profile form.
+                  </div>
+                  <div className="pt-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      DEFAULT SETTLEMENT ACCOUNT
+                    </p>
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 mt-1">
+                      State Bank of India •••• 9214
+                    </p>
+                    <span className="inline-block mt-1 text-[10px] font-semibold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full">
+                      Active
+                    </span>
+                  </div>
+                  <a
+                    href="/dashboard/wallet"
+                    className="block w-full text-center py-2 px-3 rounded-xl bg-[#1677FF]/10 hover:bg-[#1677FF]/20 text-[#1677FF] text-xs font-semibold transition-colors mt-2"
+                  >
+                    Manage in Wallet →
+                  </a>
+                </div>
+              </div>
+
+              {/* Card 2: Security & Sessions */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
+                  <div className="flex items-center gap-2">
+                    <FiShield className="w-4 h-4 text-[#1677FF]" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Security &amp; Sessions
+                    </h3>
+                  </div>
+                </div>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Account Security
+                      </p>
+                      <p className="text-[11px] text-slate-400">OTP-based authentication</p>
+                    </div>
+                    <span className="px-2.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-500 text-[11px] font-semibold rounded-md">
+                      Protected
+                    </span>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      2-Step OTP Authentication
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Enforced for Payouts</p>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center justify-between mb-2">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        ACTIVE SESSIONS
+                      </p>
+                      {sessionsLoading ? (
+                        <FiLoader className="w-3 h-3 text-[#1677FF] animate-spin" />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={fetchActiveSessions}
+                          className="text-[11px] text-[#1677FF] hover:underline font-semibold flex items-center gap-1"
+                        >
+                          <FiRefreshCw className="w-2.5 h-2.5" />
+                          <span>Refresh</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {sessionsLoading ? (
+                      <div className="space-y-2 py-1">
+                        <div className="h-8 bg-slate-100 dark:bg-slate-800/60 rounded-lg animate-pulse" />
+                      </div>
+                    ) : sessionsError ? (
+                      <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 text-xs text-red-600 flex items-center justify-between">
+                        <span>{sessionsError}</span>
+                        <button
+                          type="button"
+                          onClick={fetchActiveSessions}
+                          className="font-bold underline text-[11px] ml-2"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : sessions.length === 0 ? (
+                      <div className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-400">
+                        <Monitor className="w-4 h-4 text-[#1677FF] mt-0.5 shrink-0" />
+                        <div>
+                          <p className="font-semibold text-slate-800 dark:text-slate-200">
+                            Current Device • Web Session
+                          </p>
+                          <p className="text-[11px] text-slate-400">Login Session: Active</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                        {sessions.map((sess, idx) => {
+                          const isMobile =
+                            (sess.device_info || sess.user_agent || "").toLowerCase().includes("mobile") ||
+                            (sess.device_info || sess.user_agent || "").toLowerCase().includes("android") ||
+                            (sess.device_info || sess.user_agent || "").toLowerCase().includes("ios");
+                          const isRevoking = revokingSessionId === sess.id;
+                          return (
+                            <div
+                              key={sess.id || idx}
+                              className="p-2 rounded-lg border border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-800/30 flex items-center justify-between text-xs"
+                            >
+                              <div className="flex items-start gap-2 min-w-0 pr-1">
+                                {isMobile ? (
+                                  <Smartphone className="w-4 h-4 text-[#1677FF] mt-0.5 shrink-0" />
+                                ) : (
+                                  <Monitor className="w-4 h-4 text-[#1677FF] mt-0.5 shrink-0" />
+                                )}
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                    {sess.device || sess.device_info || (isMobile ? "Mobile Device" : "Web Portal Session")}
+                                  </p>
+                                  <p className="text-[10px] text-slate-400 truncate">
+                                    {sess.ip_address || sess.ip ? `IP: ${sess.ip_address || sess.ip} • ` : ""}
+                                    {sess.last_active
+                                      ? `Active: ${new Date(sess.last_active).toLocaleDateString()}`
+                                      : "Active Now"}
+                                  </p>
+                                </div>
+                              </div>
+                              {sess.is_current ? (
+                                <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 px-2 py-0.5 rounded-full shrink-0">
+                                  Current
+                                </span>
+                              ) : sess.id ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRevokeSession(sess.id)}
+                                  disabled={isRevoking}
+                                  className="text-[10px] font-semibold text-red-600 hover:text-red-700 bg-red-50 dark:bg-red-950/20 px-2 py-0.5 rounded-md border border-red-200 dark:border-red-900/30 shrink-0 hover:bg-red-100 transition-colors disabled:opacity-50"
+                                >
+                                  {isRevoking ? <FiLoader className="w-3 h-3 animate-spin" /> : "Revoke"}
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Card 3: Help & Support */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-3">
+                  <div className="flex items-center gap-2">
+                    <Headphones className="w-4 h-4 text-[#1677FF]" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Help &amp; Support
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-400">Toll-free 24/7</span>
+                </div>
+                <p className="text-xs text-slate-500 mb-3">
+                  Need assistance with your GST certificate or merchant verification?
                 </p>
-              )}
-            </CardBody>
-          </Card>
-
-          {/* Support */}
-          <Card>
-            <CardBody>
-              <div className="flex items-center gap-3 mb-4">
-                <div className="p-2 bg-blue-100 dark:bg-blue-900/30 rounded-lg">
-                  <FiMail className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                </div>
-                <div>
-                  <h3 className="font-medium text-gray-900 dark:text-white">Support</h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">Need help? Contact our support team</p>
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                    <FiMail className="w-3.5 h-3.5 text-[#1677FF]" />
+                    <span>support@thendralbooking.com</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                    <FiPhone className="w-3.5 h-3.5 text-[#1677FF]" />
+                    <span>+91 1800-244-8899</span>
+                  </div>
                 </div>
               </div>
+            </div>
+          </div>
 
-              <Button
-                variant="secondary"
-                leftIcon={<FiMail className="w-4 h-4" />}
-                onClick={() => window.open("https://mail.google.com/mail/?view=cm&fs=1&to=support@thendralbooking.com&su=Help%20Needed%20from%20Dashboard", "_blank")}
+          {/* Bottom Fixed / Sticky Action Bar for Desktop Edit */}
+          <div className="sticky bottom-4 mt-8 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-lg flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  hasChanges ? "bg-amber-500 animate-pulse" : "bg-emerald-500"
+                }`}
+              />
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {hasChanges
+                  ? "Unsaved Modifications Detected"
+                  : "All profile fields are synchronized"}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleDiscard}
+                className="px-5 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition-colors"
               >
-                Contact Support
-              </Button>
-            </CardBody>
-          </Card>
-
-          {/* Save Button */}
-          <div className="sticky bottom-4 z-10">
-            <div className="bg-white dark:bg-gray-800 rounded-xl p-4 shadow-lg border border-gray-200 dark:border-gray-700">
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-                <div className="flex-1">
-                  <p className="font-medium text-gray-900 dark:text-white">Save Changes</p>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">
-                    {hasChanges ? "You have unsaved changes" : "All changes saved"}
-                  </p>
-                </div>
-                <Button
-                  onClick={handleSave}
-                  disabled={!hasChanges}
-                  loading={loading}
-                  variant="success"
-                  leftIcon={<FiSave className="w-4 h-4" />}
-                  className="min-w-[120px]"
-                >
-                  Save
-                </Button>
-              </div>
+                Discard Changes
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-6 py-2 bg-[#1677FF] hover:bg-[#0958d9] text-white text-xs font-semibold rounded-xl shadow-xs transition-colors disabled:opacity-60"
+              >
+                {loading ? <FiLoader className="w-3.5 h-3.5 animate-spin" /> : <FiCheck className="w-3.5 h-3.5" />}
+                <span>Save Changes</span>
+              </button>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
-    </>
-  )
+      {/* =========================================================================
+          MOBILE VIEW MODE (Accordions initially collapsed)
+          ========================================================================= */}
+      {!isEditing && (
+        <div className="md:hidden px-0 sm:px-4 pt-4 pb-28 space-y-4">
+          {/* Top Appearance Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-3.5 flex items-center justify-between shadow-xs">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Appearance</span>
+            </div>
+            {renderThemeSwitch(false)}
+          </div>
 
-
-
-  // Mobile Layout
-  const renderMobileLayout = () => (
-    <div className="md:hidden dark:bg-gray-900 min-h-screen px-4 pt-2 pb-24">
-
-      {!isEditing ? (
-        <>
-          {/* ================= PROFILE CARD ================= */}
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-4 flex items-center justify-between bg-gradient-to-r from-blue-0 to-blue-100 dark:to-blue-900">
-
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center text-xl font-bold dark:text-white ">
-                {form.name
-                  ?.split(" ")
-                  .map((n) => n[0])
-                  .join("")
-                  .toUpperCase() || "U"}
+          {/* Mobile Hero Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs text-center">
+            {/* Avatar */}
+            <div className="relative inline-block mx-auto mb-3">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#1677FF] flex items-center justify-center text-white text-2xl sm:text-3xl font-extrabold tracking-tight shadow-md shadow-blue-500/20">
+                {avatarInitials}
               </div>
-
-              <div>
-                <p className="font-semibold text-gray-900 dark:text-white">
-                  {form.name}
-                </p>
+              <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 flex items-center justify-center text-white text-[10px]">
+                <FiCheck className="stroke-[3]" />
               </div>
             </div>
 
-            <button
-              onClick={() => setIsEditing(true)}
-              className="text-blue-600"
-            >
-              ✏️
-            </button>
-          </div>
-
-
-          {/* ================= INFO CARD ================= */}
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 mb-4 ">
-
-            <MobileRow
-              label="Mobile number"
-              value={user?.mobile_number}
-              rightElement={
-                user?.mobile_verified ? (
-                  <SidebarIcon
-                    src="/assets/icons/ic_verified.svg"
-                    size={22}
-                    alt="Back"
-                  />
-                ) : (
-                  <SidebarIcon
-                    src="/assets/icons/ic_not_verified.svg"
-                    size={22}
-                    alt="Back"
-                  />
-                )
-              }
-            />
-
-            <MobileRow
-              label="Email Id"
-              value={form.email}
-              rightElement={
-                user?.email_verified ? (
-                  <SidebarIcon
-                    src="/assets/icons/ic_verified.svg"
-                    size={22}
-                    alt="Back"
-                  />
-                ) : (
-                  <SidebarIcon
-                    src="/assets/icons/ic_not_verified.svg"
-                    size={22}
-                    alt="Back"
-                  />
-                )
-              }
-            />
-
-            <MobileRow
-              label="Shop Address"
-              value={form.shop_address}
-            />
-          </div>
-
-
-          {/* ================= REFERRAL CARD ================= */}
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-4 flex items-center justify-between ">
-            <div>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Referral Code
-              </p>
-              <p className="text-sm font-medium  mt-1 tracking-widest text-gray-900 dark:text-white">
-                {referralCode || "Loading..."}
-              </p>
-            </div>
-
-            <button
-              onClick={handleNativeShare}
-              className="w-10 h-10 flex items-center justify-center rounded-full bg-gray-100 dark:bg-gray-700"
-            >
-              <FiShare2 />
-            </button>
-          </div>
-
-
-          {/* ================= THEME CARD ================= */}
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <FiSun className="text-gray-500" />
-              <span className="text-sm font-medium">App Theme</span>
-            </div>
-
-            <button
-              onClick={toggleTheme}
-              className={`relative w-12 h-6 rounded-full transition-colors duration-300 ${resolvedTheme === "dark"
-                ? "bg-blue-600"
-                : "bg-gray-300"
-                }`}
-            >
-              <span
-                className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full shadow-md transform transition-transform duration-300 ${resolvedTheme === "dark"
-                  ? "translate-x-6"
-                  : "translate-x-0"
-                  }`}
-              />
-            </button>
-          </div>
-
-
-          {/* ================= SUPPORT CARD ================= */}
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-6">
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              Email Us for Help & Support
-            </p>
-            <a
-              href="mailto:support@thendralbooking.com"
-              className="text-sm text-gray-500 font-medium"
-            >
-              support@thendralbooking.com
-            </a>
-          </div>
-
-
-          {/* ================= LOGOUT ================= */}
-          <button
-            onClick={handlelogout}
-            className="w-full py-3 rounded-2xl border border-red-500 text-red-600 font-medium bg-white dark:bg-gray-800"
-          >
-            Logout
-          </button>
-        </>
-      ) : (
-        /* ===== MOBILE EDIT MODE ===== */
-        <div className="min-h-screen dark:bg-gray-900 px-4 pt-6 pb-24 z-[9999]">
-
-          {/* Header */}
-          <div className="flex items-center gap-3 mb-6">
-            <button onClick={() => setIsEditing(false)}>
-              <SidebarIcon
-                src="/assets/icons/ic_back_arrow.svg"
-                size={22}
-                alt="Back"
-              />
-            </button>
-            <h1 className="text-lg font-semibold text-gray-800 dark:text-white">
-              Profile Edit
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white break-words leading-snug px-2">
+              {displayShopName}
             </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-center gap-1.5 truncate">
+              <span>👤</span>
+              <span className="truncate">{displayOwnerName}</span>
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-2.5">
+              <span className="text-xs font-mono text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
+                ID: {displayShopId}
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Verified Merchant
+              </span>
+            </div>
+
+            {/* Platform tier pill */}
+            <div className="mt-3 py-1.5 px-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/50 text-xs font-semibold text-[#1677FF] inline-flex items-center justify-center gap-1.5 max-w-full">
+              <span>🏛</span>
+              <span className="truncate">Multi-Service Merchant</span>
+            </div>
+
+            {/* Edit Profile Button */}
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="mt-4 w-full min-h-[44px] py-2.5 bg-[#1677FF] hover:bg-[#1366db] text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.99] cursor-pointer"
+            >
+              <FiEdit2 className="w-4 h-4 shrink-0" />
+              <span>Edit Profile</span>
+            </button>
           </div>
 
-          <div className="space-y-5">
+          {/* 6 Collapsible Accordions (Initially Collapsed) */}
+          <div className="space-y-3">
+            {/* Accordion 1: Shop Details */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+              <button
+                type="button"
+                onClick={() => toggleAccordion("shopDetails")}
+                className="w-full p-3.5 sm:p-4 flex items-center justify-between text-left cursor-pointer min-h-[56px] transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-3 min-w-0 pr-2">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] flex items-center justify-center shrink-0">
+                    <Building2 className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">Shop Details</p>
+                    <p className="text-[11px] text-slate-400 truncate">{displayShopName}</p>
+                  </div>
+                </div>
+                <FiChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    openAccordions.shopDetails ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {openAccordions.shopDetails && (
+                <div className="px-3.5 sm:px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/40 p-3 border border-slate-100 dark:border-slate-800 space-y-2.5">
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Shop Name</p>
+                      <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 mt-0.5 break-words">
+                        {displayShopName}
+                      </p>
+                    </div>
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                      <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Shop ID</p>
+                      <p className="text-xs sm:text-sm font-bold font-mono text-slate-800 dark:text-slate-200 mt-0.5">
+                        {displayShopId}
+                      </p>
+                    </div>
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                      <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Owner Name</p>
+                      <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                        {displayOwnerName}
+                      </p>
+                    </div>
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                      <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Service Platform</p>
+                      <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                        Multi-Service Portal
+                      </p>
+                    </div>
+                  </div>
+                  <ShopOperationsPanel />
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 2: Contact Details */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+              <button
+                type="button"
+                onClick={() => toggleAccordion("contactDetails")}
+                className="w-full p-3.5 sm:p-4 flex items-center justify-between text-left cursor-pointer min-h-[56px] transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-3 min-w-0 pr-2">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] flex items-center justify-center shrink-0">
+                    <FiPhone className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">Contact Details</p>
+                    <p className="text-[11px] text-slate-400 truncate">{user.mobile_number || "—"}</p>
+                  </div>
+                </div>
+                <FiChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    openAccordions.contactDetails ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {openAccordions.contactDetails && (
+                <div className="px-3.5 sm:px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/40 p-3 border border-slate-100 dark:border-slate-800 space-y-2.5">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Registered Mobile</p>
+                        <span className="text-[9px] font-bold text-[#1677FF] bg-blue-50 dark:bg-blue-950/50 border border-blue-200/60 dark:border-blue-900/50 px-1.5 py-0.5 rounded">
+                          KYC Bound
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                        {user.mobile_number || "—"}
+                      </p>
+                    </div>
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                      <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Official Email</p>
+                      <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 mt-0.5 break-all">
+                        {email || user.email_id || "—"}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 3: Shop Address */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+              <button
+                type="button"
+                onClick={() => toggleAccordion("shopAddress")}
+                className="w-full p-3.5 sm:p-4 flex items-center justify-between text-left cursor-pointer min-h-[56px] transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-3 min-w-0 pr-2">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] flex items-center justify-center shrink-0">
+                    <FiMapPin className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">Shop Address</p>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {displayPincode ? `Pincode: ${displayPincode}` : "Physical Address"}
+                    </p>
+                  </div>
+                </div>
+                <FiChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    openAccordions.shopAddress ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {openAccordions.shopAddress && (
+                <div className="px-3.5 sm:px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/40 p-3 border border-slate-100 dark:border-slate-800 space-y-2">
+                    <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Registered Location</p>
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed break-words">
+                      {displayAddress}
+                    </p>
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      <span>Postal Code:</span>
+                      <span className="font-mono bg-white dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">{displayPincode}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 4: Bank & UPI Details */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+              <button
+                type="button"
+                onClick={() => toggleAccordion("bankDetails")}
+                className="w-full p-3.5 sm:p-4 flex items-center justify-between text-left cursor-pointer min-h-[56px] transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-3 min-w-0 pr-2">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] flex items-center justify-center shrink-0">
+                    <CreditCard className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">Bank &amp; UPI Details</p>
+                    <p className="text-[11px] font-semibold text-[#1677FF] truncate">Managed in Wallet</p>
+                  </div>
+                </div>
+                <FiChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    openAccordions.bankDetails ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {openAccordions.bankDetails && (
+                <div className="px-3.5 sm:px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    Bank accounts and UPI routing are managed securely in Merchant Wallet.
+                  </p>
+                  <a
+                    href="/dashboard/wallet"
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#1677FF] dark:bg-blue-950/50 dark:hover:bg-blue-900/50 font-bold text-xs transition-colors border border-blue-200/60 dark:border-blue-900/60"
+                  >
+                    <span>Manage Account in Wallet</span>
+                    <FiArrowRight className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 5: Help & Support */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+              <button
+                type="button"
+                onClick={() => toggleAccordion("helpSupport")}
+                className="w-full p-3.5 sm:p-4 flex items-center justify-between text-left cursor-pointer min-h-[56px] transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-3 min-w-0 pr-2">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] flex items-center justify-center shrink-0">
+                    <Headphones className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">Help &amp; Support</p>
+                    <p className="text-[11px] text-slate-400 truncate">Email &amp; Phone assistance</p>
+                  </div>
+                </div>
+                <FiChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    openAccordions.helpSupport ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {openAccordions.helpSupport && (
+                <div className="px-3.5 sm:px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <a
+                    href="mailto:support@thendralbooking.com"
+                    className="flex items-center justify-between min-h-[44px] py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-700 dark:text-slate-300 font-medium hover:bg-slate-100 transition-colors"
+                  >
+                    <span className="truncate pr-2">support@thendralbooking.com</span>
+                    <FiExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </a>
+                  <a
+                    href="tel:18002448899"
+                    className="flex items-center justify-between min-h-[44px] py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-700 dark:text-slate-300 font-medium hover:bg-slate-100 transition-colors"
+                  >
+                    <span>+91 1800-244-8899 (Toll Free)</span>
+                    <FiPhone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </a>
+                  <ShopReferralPanel />
+                </div>
+              )}
+            </div>
+
+            {/* Accordion 6: Account Settings */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+              <button
+                type="button"
+                onClick={() => toggleAccordion("accountSettings")}
+                className="w-full p-3.5 sm:p-4 flex items-center justify-between text-left cursor-pointer min-h-[56px] transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-3 min-w-0 pr-2">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] flex items-center justify-center shrink-0">
+                    <FiShield className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">Account Settings</p>
+                    <p className="text-[11px] text-slate-400 truncate">Security &amp; Active Sessions</p>
+                  </div>
+                </div>
+                <FiChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    openAccordions.accountSettings ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {openAccordions.accountSettings && (
+                <div className="px-3.5 sm:px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswordModal(true)}
+                    className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between hover:bg-slate-100 cursor-pointer transition-colors"
+                  >
+                    <span>Change Password</span>
+                    <FiKey className="w-3.5 h-3.5 text-slate-400" />
+                  </button>
+
+                  {/* Active Sessions List on Mobile */}
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center justify-between mb-2">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        ACTIVE SESSIONS
+                      </p>
+                      {sessionsLoading ? (
+                        <FiLoader className="w-3 h-3 text-[#1677FF] animate-spin" />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={fetchActiveSessions}
+                          className="text-[11px] text-[#1677FF] hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <FiRefreshCw className="w-2.5 h-2.5" />
+                          <span>Refresh</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {sessionsLoading ? (
+                      <div className="h-8 bg-slate-100 dark:bg-slate-800/60 rounded-lg animate-pulse" />
+                    ) : sessionsError ? (
+                      <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/20 text-xs text-red-600 flex items-center justify-between">
+                        <span className="truncate pr-2">{sessionsError}</span>
+                        <button type="button" onClick={fetchActiveSessions} className="font-bold underline ml-2 shrink-0 cursor-pointer">
+                          Retry
+                        </button>
+                      </div>
+                    ) : sessions.length === 0 ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 py-1">
+                        <Smartphone className="w-4 h-4 text-[#1677FF] shrink-0" />
+                        <span>Current Device • Active Session</span>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {sessions.map((sess, idx) => (
+                          <div
+                            key={sess.id || idx}
+                            className="p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 flex items-center justify-between text-xs"
+                          >
+                            <div className="min-w-0 pr-2">
+                              <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                {sess.device || sess.device_info || "App / Web Session"}
+                              </p>
+                              <p className="text-[10px] text-slate-400 truncate">
+                                {sess.ip_address || sess.ip ? `IP: ${sess.ip_address || sess.ip} • ` : ""}
+                                {sess.last_active
+                                  ? `Active: ${new Date(sess.last_active).toLocaleDateString()}`
+                                  : "Active Now"}
+                              </p>
+                            </div>
+                            {sess.is_current ? (
+                              <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 px-2 py-0.5 rounded-full shrink-0">
+                                Current
+                              </span>
+                            ) : sess.id ? (
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeSession(sess.id)}
+                                disabled={revokingSessionId === sess.id}
+                                className="text-[10px] font-semibold text-red-600 bg-red-50 dark:bg-red-950/30 px-2.5 py-1 rounded-md shrink-0 disabled:opacity-50 cursor-pointer"
+                              >
+                                {revokingSessionId === sess.id ? <FiLoader className="w-3 h-3 animate-spin" /> : "Revoke"}
+                              </button>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile Services We Provide */}
+          <div className="pt-1">
+            {isMobileView && <ShopServiceCatalog />}
+          </div>
+
+          {/* Mobile Log Out from Device */}
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={isLoggingOut}
+              className="w-full min-h-[48px] py-3 rounded-2xl border border-red-200 dark:border-red-900/40 bg-red-50/70 dark:bg-red-950/20 text-red-600 hover:bg-red-100/70 dark:hover:bg-red-950/40 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.99] disabled:opacity-50 transition-all cursor-pointer shadow-2xs"
+            >
+              {isLoggingOut ? <FiLoader className="w-4 h-4 animate-spin" /> : <FiLogOut className="w-4 h-4" />}
+              <span>{isLoggingOut ? "Signing Out..." : "Log Out from Device"}</span>
+            </button>
+            <p className="text-[11px] text-center text-slate-400 mt-3">
+              Thendral Merchant App v2.4.1 (Tamil Nadu e-Governance)
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MOBILE EDIT MODE
+          ========================================================================= */}
+      {isEditing && (
+        <div className="md:hidden px-0 sm:px-4 pt-4 pb-28 space-y-4">
+          {/* Top Nav */}
+          <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={handleDiscard}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            <h1 className="text-sm font-extrabold text-slate-900 dark:text-white">Edit Profile</h1>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-[#1677FF] hover:bg-[#1366db] px-3.5 py-1.5 rounded-lg disabled:opacity-50 shadow-xs min-h-[38px] transition-all active:scale-[0.98] cursor-pointer"
+            >
+              {loading ? <FiLoader className="w-3.5 h-3.5 animate-spin" /> : <FiCheck className="w-3.5 h-3.5 stroke-[2.5]" />}
+              <span>Save</span>
+            </button>
+          </div>
+
+          {/* Blue Live Sync Banner */}
+          <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/50 text-xs text-[#1677FF] dark:text-blue-300 leading-snug flex items-center gap-2">
+            <span className="shrink-0 text-sm">⚡</span>
+            <span>Editing live merchant listing. Changes sync instantly across client search.</span>
+          </div>
+
+          {/* Form Section 1: Shop Details */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-3.5">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#1677FF]" />
+                <h2 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Shop Details</h2>
+              </div>
+              <span className="text-[10px] font-semibold text-slate-400">Step 1 of 3</span>
+            </div>
 
             <div>
-              <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
-                Name
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Shop Name <span className="text-red-500">*</span>
               </label>
               <input
                 type="text"
-                value={form.name}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, name: e.target.value }))
-                }
-                className="w-full rounded-xl border border-gray-300 dark:border-gray-600 
-        bg-white dark:bg-gray-800 px-4 py-3 text-sm 
-        focus:outline-none focus:ring-2 focus:ring-blue-600"
+                value={shopName}
+                onChange={(e) => setShopName(e.target.value)}
+                placeholder="Enter registered shop name"
+                className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none transition-all"
               />
             </div>
+
             <div>
-              <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
-                Email Id
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Owner / Authorized Name <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={ownerName}
+                onChange={(e) => setOwnerName(e.target.value)}
+                placeholder="Enter owner full name"
+                className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none transition-all"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Shop ID (System Generated)
+              </label>
+              <div className="relative">
+                <input
+                  type="text"
+                  value={displayShopId}
+                  disabled
+                  className="w-full h-11 bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-xs font-mono text-slate-400 cursor-not-allowed pr-8"
+                />
+                <FiLock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3.5" />
+              </div>
+            </div>
+          </div>
+
+          {/* Form Section 2: Contact Information */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-3.5">
+            <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+              <FiPhone className="w-4 h-4 text-[#1677FF]" />
+              <h2 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Contact Information</h2>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Registered Mobile
+                </label>
+                <span className="text-[10px] font-bold text-[#1677FF] bg-blue-50 dark:bg-blue-950/40 border border-blue-200/60 dark:border-blue-900/50 px-1.5 py-0.5 rounded">
+                  KYC Locked
+                </span>
+              </div>
+              <div className="relative">
+                <input
+                  type="text"
+                  value={user.mobile_number || "—"}
+                  disabled
+                  className="w-full h-11 bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-xs font-mono text-slate-400 cursor-not-allowed pr-8"
+                />
+                <FiLock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3.5" />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Official Email Address <span className="text-red-500">*</span>
               </label>
               <input
                 type="email"
-                value={form.email}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, email: e.target.value }))
-                }
-                className="w-full rounded-xl border border-gray-300 dark:border-gray-600 
-        bg-white dark:bg-gray-800 px-4 py-3 text-sm 
-        focus:outline-none focus:ring-2 focus:ring-blue-600"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@business.com"
+                className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none transition-all"
               />
             </div>
+          </div>
 
+          {/* Form Section 3: Shop Address */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-3.5">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+              <div className="flex items-center gap-2">
+                <FiMapPin className="w-4 h-4 text-[#1677FF]" />
+                <h2 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Shop Address</h2>
+              </div>
+              <button
+                type="button"
+                onClick={detectCurrentLocation}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] border border-blue-200/80 dark:border-blue-900/50 text-[11px] font-bold transition-colors disabled:opacity-50 active:scale-[0.98] cursor-pointer shrink-0"
+                title="Auto-detect address from current GPS"
+              >
+                {loading ? <FiLoader className="w-3 h-3 animate-spin" /> : <FiNavigation className="w-3 h-3" />}
+                <span>Auto GPS</span>
+              </button>
+            </div>
+
+            {/* Quick Address Search / Autocomplete */}
             <div className="relative">
-
-              <label className=" flex  justify-between text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
-                Shop Address
-                <button
-                  type="button"
-                  onClick={detectCurrentLocation}
-                  disabled={loading}
-                  className="p-1 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition"
-                >
-                  <SidebarIcon
-                    src="/assets/icons/ic_gps.svg"
-                    size={22}
-                    alt="Detect Location"
-                  />
-                </button>
-
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                Search Address Autocomplete
               </label>
-
-              <textarea
-                value={form.shop_address}
-                onChange={handleAddressChange}
-                rows={3}
-                className="w-full rounded-xl border border-gray-300 dark:border-gray-600 
-        bg-white dark:bg-gray-800 px-4 py-3 text-sm 
-        focus:outline-none focus:ring-2 focus:ring-blue-600 resize-none"
-              />
-
+              <div className="relative">
+                <input
+                  type="text"
+                  value={fullAddress}
+                  onChange={(e) => handleAddressTextChange(e.target.value)}
+                  placeholder="Start typing to search place..."
+                  className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 text-xs sm:text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+                />
+                <FiMapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
+              </div>
               {showSuggestions && suggestions.length > 0 && (
-                <div className="absolute z-50 mt-1 w-full bg-white dark:bg-gray-800 
-        border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg max-h-60 overflow-y-auto">
-                  {suggestions.map((item, index) => (
+                <div className="absolute z-50 left-0 right-0 mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl max-h-48 overflow-y-auto">
+                  {suggestions.map((item, idx) => (
                     <div
-                      key={index}
+                      key={idx}
                       onClick={() => selectSuggestion(item)}
-                      className="px-4 py-3 text-sm cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700"
+                      className="px-3 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer border-b border-slate-100 dark:border-slate-700/50 last:border-b-0 flex items-center gap-2"
                     >
-                      {item.description}
+                      <FiMapPin className="w-3.5 h-3.5 text-[#1677FF] shrink-0" />
+                      <span className="truncate">{item.description}</span>
                     </div>
                   ))}
                 </div>
               )}
             </div>
 
-            <button
-              onClick={async () => {
-                await handleSave();
-                setIsEditing(false);
-              }}
-              disabled={loading}
-              className="w-full bg-blue-700 hover:bg-blue-800 
-      text-white font-medium py-3 rounded-xl 
-      transition-all duration-200 disabled:opacity-60"
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Door / Shop Number <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={addrParts.doorNo}
+                onChange={(e) => handleAddrPartChange("doorNo", e.target.value)}
+                placeholder="e.g. No. 16/40"
+                className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Street Address <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={addrParts.street}
+                onChange={(e) => handleAddrPartChange("street", e.target.value)}
+                placeholder="e.g. Kamatchi Nagar 3rd St"
+                className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Locality / Landmark
+              </label>
+              <input
+                type="text"
+                value={addrParts.locality}
+                onChange={(e) => handleAddrPartChange("locality", e.target.value)}
+                placeholder="e.g. Near Bus Stand"
+                className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  City <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={addrParts.city}
+                  onChange={(e) => handleAddrPartChange("city", e.target.value)}
+                  placeholder="City"
+                  className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Pincode <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={addrParts.pincode}
+                  onChange={(e) => handleAddrPartChange("pincode", e.target.value)}
+                  placeholder="6 digits"
+                  maxLength={6}
+                  className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm font-mono focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  District
+                </label>
+                <input
+                  type="text"
+                  value={addrParts.district}
+                  onChange={(e) => handleAddrPartChange("district", e.target.value)}
+                  placeholder="District"
+                  className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  State
+                </label>
+                <input
+                  type="text"
+                  value={addrParts.state}
+                  onChange={(e) => handleAddrPartChange("state", e.target.value)}
+                  placeholder="State"
+                  className="w-full h-11 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm focus:ring-2 focus:ring-[#1677FF]/20 focus:border-[#1677FF] outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Form Section 4: Payout Routing Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs space-y-2">
+            <div className="flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-[#1677FF]" />
+              <h2 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                Payout &amp; Settlement Routing
+              </h2>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Bank &amp; UPI payout details are managed securely via Wallet. All payout changes undergo automated 2-factor authentication.
+            </p>
+            <a
+              href="/dashboard/wallet"
+              className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] py-2.5 text-center rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] text-xs font-bold mt-2 border border-blue-200/60 dark:border-blue-900/50"
             >
-              {loading ? "Saving..." : "Submit"}
+              <span>Manage in Wallet</span>
+              <FiArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          {/* Form Section 5: Thendral Support */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Headphones className="w-4 h-4 text-[#1677FF]" />
+              <h2 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                Thendral Merchant Support
+              </h2>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Have questions or need assistance regarding your profile validation?
+            </p>
+            <div className="pt-1 space-y-2 text-xs text-slate-700 dark:text-slate-300">
+              <a
+                href="mailto:support@thendralbooking.com"
+                className="flex items-center justify-between min-h-[40px] py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 transition-colors"
+              >
+                <span className="truncate pr-2">support@thendralbooking.com</span>
+                <FiExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              </a>
+              <a
+                href="tel:18002448899"
+                className="flex items-center justify-between min-h-[40px] py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 transition-colors"
+              >
+                <span>+91 1800-244-8899</span>
+                <span className="text-[10px] text-slate-400">Toll Free</span>
+              </a>
+            </div>
+          </div>
+
+          {/* Bottom Sticky Bar for Mobile Edit */}
+          <div className="sticky bottom-4 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-800 p-2.5 sm:p-3 shadow-xl flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleDiscard}
+              className="flex-1 min-h-[44px] py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 text-center flex items-center justify-center cursor-pointer transition-colors"
+            >
+              Discard Changes
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={loading}
+              className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-[#1677FF] hover:bg-[#1366db] text-white text-xs sm:text-sm font-bold text-center flex items-center justify-center gap-1.5 disabled:opacity-60 shadow-sm shadow-blue-500/20 transition-all active:scale-[0.98] cursor-pointer"
+            >
+              {loading ? <FiLoader className="w-3.5 h-3.5 animate-spin" /> : <FiCheck className="w-3.5 h-3.5 stroke-[2.5]" />}
+              <span>Save Changes</span>
             </button>
           </div>
         </div>
-
       )}
-    </div>
-  );
 
+      {/* =========================================================================
+          CHANGE PASSWORD MODAL
+          ========================================================================= */}
+      {showPasswordModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
+              <div className="flex items-center gap-2">
+                <FiKey className="w-5 h-5 text-[#1677FF]" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Update Master Password
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPasswordModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <FiX className="w-5 h-5" />
+              </button>
+            </div>
 
+            <div className="space-y-4">
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-blue-950 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200 space-y-1">
+                <div className="flex items-center gap-1.5 font-bold text-[#1677FF] dark:text-blue-300">
+                  <FiShield className="h-4 w-4 shrink-0" />
+                  <span>OTP-Protected Access</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                  Thendral Booking accounts use secure One-Time Password (OTP) verification sent to your registered mobile number ({user?.mobile_number || "KYC phone"}). Static password authentication is not supported.
+                </p>
+              </div>
 
-
-  return (
-    <div className="min-h-screen text-gray-900 dark:text-gray-100">
-      {/* Desktop view */}
-      <div className="hidden md:block">
-        {renderDesktopLayout()}
-      </div>
-      {/* Mobile View */}
-      <div className="md:hidden">
-        {renderMobileLayout()}
-      </div>
-
-    </div>
-  );
-}
-
-
-
-function MobileRow({
-  icon,
-  label,
-  value,
-  rightElement,
-}: {
-  icon?: React.ReactNode;
-  label: string;
-  value?: string;
-  rightElement?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between py-4 pr-4  border-b border-gray-200  dark:border-gray-700 ">
-      <div className="flex items-start gap-3">
-        <div className="mt-1 text-gray-500">{icon}</div>
-        <div>
-          <p className="text-sm font-medium text-gray-900 dark:text-white">
-            {label}
-          </p>
-          {value && (
-            <p className="text-xs text-gray-500 dark:text-white line-clamp-3">
-              {value}
-            </p>
-          )}
+              <div className="pt-2 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordModal(false)}
+                  className="px-5 py-2 bg-[#1677FF] hover:bg-[#0958d9] text-white text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  Understood
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
-      {rightElement}
+      )}
     </div>
   );
 }

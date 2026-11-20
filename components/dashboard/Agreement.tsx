@@ -127,11 +127,22 @@ For matters not specifically addressed in this Agreement, the principles of gene
         let lastX = 0;
         let lastY = 0;
 
+        const start = (e: PointerEvent) => {
+            isDrawing = true;
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = rect.width ? canvas.width / rect.width : 1;
+            const scaleY = rect.height ? canvas.height / rect.height : 1;
+            lastX = (e.clientX - rect.left) * scaleX;
+            lastY = (e.clientY - rect.top) * scaleY;
+        };
+
         const draw = (e: PointerEvent) => {
             if (!isDrawing) return;
             const rect = canvas.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
+            const scaleX = rect.width ? canvas.width / rect.width : 1;
+            const scaleY = rect.height ? canvas.height / rect.height : 1;
+            const x = (e.clientX - rect.left) * scaleX;
+            const y = (e.clientY - rect.top) * scaleY;
 
             ctx.beginPath();
             ctx.moveTo(lastX, lastY);
@@ -141,13 +152,6 @@ For matters not specifically addressed in this Agreement, the principles of gene
             lastX = x;
             lastY = y;
             setIsSigned(true);
-        };
-
-        const start = (e: PointerEvent) => {
-            isDrawing = true;
-            const rect = canvas.getBoundingClientRect();
-            lastX = e.clientX - rect.left;
-            lastY = e.clientY - rect.top;
         };
 
         const stop = () => (isDrawing = false);
@@ -204,12 +208,10 @@ For matters not specifically addressed in this Agreement, the principles of gene
             const margin = 15;
             const contentWidth = pageWidth - margin * 2;
             let y = margin + 10;
-            let pageNum = 1;
 
             const checkAndAddPage = (neededSpace: number) => {
                 if (y + neededSpace > pageHeight - margin) {
                     pdf.addPage();
-                    pageNum++;
                     y = margin + 10;
                     return true;
                 }
@@ -379,15 +381,16 @@ For matters not specifically addressed in this Agreement, the principles of gene
                 type: "application/pdf",
             });
 
-            await uploadServiceAgreement(shop.id, file);
+            const res = await uploadServiceAgreement(shop.id, file);
             toast.success("Service agreement generated & uploaded");
 
             pdf.save(`service-agreement-${shop.id}.pdf`);
 
-            setShop({ ...shop, service_agreement: "signed" });
+            const uploadedPath = (res as { data?: { service_agreement?: string } })?.data?.service_agreement || "signed";
+            setShop({ ...shop, service_agreement: uploadedPath });
             onAccept();
 
-        } catch (err: any) {
+        } catch (err: unknown) {
             console.error(err);
             toast.error("Failed to generate PDF");
         } finally {
@@ -434,24 +437,24 @@ For matters not specifically addressed in this Agreement, the principles of gene
     };
 
     return (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-            <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-lg overflow-hidden border border-gray-200 dark:border-gray-800 max-w-4xl w-full max-h-[90vh] flex flex-col">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-[10000] sm:p-4 animate-in fade-in duration-150">
+            <div className="bg-white dark:bg-slate-900 sm:rounded-2xl shadow-2xl overflow-hidden border border-slate-200/90 dark:border-slate-800 max-w-4xl w-full h-[100dvh] sm:h-auto sm:max-h-[90vh] flex flex-col animate-in zoom-in-95 duration-150">
 
-                <div className="flex-1 overflow-y-auto p-6 sm:p-10">
+                <div className="flex-1 overflow-y-auto p-4 sm:p-10 pt-safe pb-safe px-safe">
                     <div ref={contentRef}>
                         {/* Service Agreement Section */}
                         <div className="mb-8">
-                            <h2 className="text-xl text-center font-bold text-sky-500 mb-4 pb-2 border-b border-gray-300 dark:border-gray-700">
+                            <h2 className="text-xl text-center font-bold text-[#1677FF] mb-4 pb-2 border-b border-slate-200 dark:border-slate-800">
                                 Service Agreement Between Platform and Service Provider
                             </h2>
-                            <div className="prose prose-sm sm:prose-base dark:prose-invert whitespace-pre-line leading-relaxed ml-2">
+                            <div className="prose prose-sm sm:prose-base dark:prose-invert whitespace-pre-line leading-relaxed ml-2 text-slate-700 dark:text-slate-300">
                                 {introContent}
                             </div>
                         </div>
 
                         {/* Agreement Terms Section */}
                         <div className="mb-8">
-                            <h2 className="text-xl font-bold text-sky-500 mb-4 pb-2 border-b border-gray-300 dark:border-gray-700">
+                            <h2 className="text-xl font-bold text-[#1677FF] mb-4 pb-2 border-b border-slate-200 dark:border-slate-800">
                                 Agreement Terms
                             </h2>
                             <div className="space-y-1">
@@ -461,25 +464,25 @@ For matters not specifically addressed in this Agreement, the principles of gene
 
                         {/* Digital Signature Section */}
                         <div className="mb-8">
-                            <h2 className="text-xl font-bold text-sky-500 mb-4 pb-2 border-b border-gray-300 dark:border-gray-700">
+                            <h2 className="text-xl font-bold text-[#1677FF] mb-4 pb-2 border-b border-slate-200 dark:border-slate-800">
                                 Digital Signature
                             </h2>
-                            <div className="bg-gray-50 dark:bg-gray-800/40 rounded-xl p-6">
+                            <div className="bg-slate-50 dark:bg-slate-800/40 rounded-xl p-6 border border-slate-100 dark:border-slate-800">
                                 <div className="flex justify-between items-center mb-4">
-                                    <p className="text-sm text-gray-600 dark:text-gray-400">Please sign in the box below</p>
+                                    <p className="text-sm text-slate-600 dark:text-slate-400 font-medium">Please sign in the box below</p>
                                     <button
                                         type="button"
                                         onClick={clearSignature}
-                                        className="text-red-600 hover:text-red-800 dark:text-red-400 font-medium text-sm"
+                                        className="text-rose-600 hover:text-rose-700 dark:text-rose-400 font-medium text-sm transition cursor-pointer"
                                     >
                                         Clear Signature
                                     </button>
                                 </div>
                                 <div className="max-w-lg mx-auto">
-                                    <div className="relative border-2 border-blue-600 rounded-xl bg-white dark:bg-gray-700 overflow-hidden shadow-sm">
+                                    <div className="relative border-2 border-[#1677FF] rounded-xl bg-white dark:bg-slate-800 overflow-hidden shadow-xs">
                                         <canvas ref={canvasRef} width={520} height={180} className="w-full touch-none" />
                                         {!isSigned && (
-                                            <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-gray-400 dark:text-gray-500 text-xl font-medium">
+                                            <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-slate-400 dark:text-slate-500 text-xl font-medium">
                                                 Sign here
                                             </div>
                                         )}
@@ -492,15 +495,15 @@ For matters not specifically addressed in this Agreement, the principles of gene
                                         id="agree"
                                         checked={isAgreed}
                                         onChange={(e) => setIsAgreed(e.target.checked)}
-                                        className="h-4 w-4 text-sky-500 border-gray-300 rounded mt-1"
+                                        className="h-4 w-4 text-[#1677FF] border-slate-300 rounded mt-1 accent-[#1677FF]"
                                     />
-                                    <label htmlFor="agree" className="ml-2 text-sm text-gray-600 dark:text-gray-400">
+                                    <label htmlFor="agree" className="ml-2 text-sm text-slate-600 dark:text-slate-300">
                                         I have read and agree to the terms and conditions of this Service Agreement. I understand that by signing this agreement, I am legally bound to its terms.
                                     </label>
                                 </div>
 
                                 <div className="mt-4 flex justify-center items-center text-sm">
-                                    <span className={isSigned ? "bg-blue-100 text-sky-500 rounded-full px-3 py-1 font-medium" : "text-gray-500"}>
+                                    <span className={isSigned ? "bg-blue-50 text-[#1677FF] dark:bg-blue-950/60 dark:text-blue-300 rounded-full px-3 py-1 font-semibold text-xs" : "text-slate-500 text-xs"}>
                                         {isSigned ? "✓ Signature captured" : "Signature required"}
                                     </span>
                                 </div>
@@ -513,10 +516,10 @@ For matters not specifically addressed in this Agreement, the principles of gene
                         <button
                             onClick={handleAccept}
                             disabled={isSubmitting || !isSigned || !isAgreed}
-                            className={`w-full py-4 px-8 rounded-xl font-semibold text-lg transition-all shadow-md
+                            className={`w-full py-3.5 px-8 rounded-xl font-semibold text-base transition-all shadow-md
                 ${isSubmitting || !isSigned || !isAgreed
-                                    ? "bg-gray-400 text-gray-200 cursor-not-allowed"
-                                    : "bg-blue-700 hover:bg-blue-800 text-white active:scale-[0.98]"
+                                    ? "bg-slate-300 dark:bg-slate-800 text-slate-500 dark:text-slate-500 cursor-not-allowed"
+                                    : "bg-[#1677FF] hover:bg-[#0E63D8] text-white active:scale-[0.99] cursor-pointer"
                                 }`}
                         >
                             {isSubmitting ? (

@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getMessaging, getToken, onMessage, Messaging } from "firebase/messaging";
+import { getMessaging, getToken, onMessage, Messaging, MessagePayload } from "firebase/messaging";
 
 const firebaseConfig = {
     apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -104,7 +104,7 @@ export const requestForToken = async () => {
 };
 
 
-export const onMessageListener = async (callback: (payload: any) => void) => {
+export const onMessageListener = async (callback: (payload: MessagePayload) => void) => {
     if (!messaging) return;
     return onMessage(messaging, (payload) => {
         console.log("On Message Listener:", payload);

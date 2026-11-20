@@ -22,6 +22,7 @@ export interface User {
   updated_at: string;
   role: UserRole;
   active: boolean;
+  is_profile_complete?: boolean;
 }
 
 interface AuthState {
@@ -30,6 +31,7 @@ interface AuthState {
   refreshToken: string | null;
 
   setAuth: (user: User, access: string, refresh?: string | null) => void;
+  updateUser: (partialUser: Partial<User>) => void;
   setToken: (access: string, refresh?: string | null) => void;
   logout: () => void;
 }
@@ -41,20 +43,49 @@ interface AuthState {
  */
 const encryptedStorage: StateStorage = {
   getItem: (name: string): string | null => {
-    const encryptedValue = localStorage.getItem(name);
-    if (!encryptedValue) return null;
+    if (typeof localStorage === "undefined") return null;
     try {
-      return decrypt(encryptedValue);
+      const encryptedValue = localStorage.getItem(name);
+      if (!encryptedValue || !encryptedValue.trim()) return null;
+
+      // Check if it's already a valid plain JSON string (unencrypted legacy)
+      try {
+        const parsed = JSON.parse(encryptedValue);
+        if (parsed && typeof parsed === "object") {
+          return encryptedValue;
+        }
+      } catch {
+        // Not plain JSON, continue to decrypt
+      }
+
+      const decrypted = decrypt(encryptedValue);
+      if (!decrypted || !decrypted.trim()) {
+        localStorage.removeItem(name);
+        return null;
+      }
+
+      // Validate that decrypted value is valid JSON before Zustand parse
+      JSON.parse(decrypted);
+      return decrypted;
     } catch {
+      try {
+        localStorage.removeItem(name);
+      } catch {}
       return null;
     }
   },
   setItem: (name: string, value: string): void => {
-    const encryptedValue = encrypt(value);
-    localStorage.setItem(name, encryptedValue);
+    if (typeof localStorage === "undefined") return;
+    try {
+      const encryptedValue = encrypt(value);
+      localStorage.setItem(name, encryptedValue);
+    } catch {}
   },
   removeItem: (name: string): void => {
-    localStorage.removeItem(name);
+    if (typeof localStorage === "undefined") return;
+    try {
+      localStorage.removeItem(name);
+    } catch {}
   },
 };
 
@@ -73,6 +104,12 @@ export const useAuthStore = create<AuthState>()(
         });
       },
 
+      updateUser: (partialUser) => {
+        set((state) => ({
+          user: state.user ? { ...state.user, ...partialUser } : null,
+        }));
+      },
+
       setToken: (access, refresh) => {
         set((state) => ({
           accessToken: access,
@@ -81,6 +118,16 @@ export const useAuthStore = create<AuthState>()(
       },
 
       logout: () => {
+        try {
+          if (typeof localStorage !== "undefined") {
+            localStorage.removeItem("shop-storage");
+            localStorage.removeItem("thendral_terms_accepted");
+            const currentUserId = useAuthStore.getState().user?.id;
+            if (currentUserId) {
+              localStorage.removeItem(`thendral_terms_accepted_${currentUserId}`);
+            }
+          }
+        } catch { }
         set({
           user: null,
           accessToken: null,

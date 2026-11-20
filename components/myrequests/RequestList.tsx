@@ -22,7 +22,7 @@ interface RequestListProps {
 
 function RequestSkeleton() {
   return (
-    <div className="p-4 bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-100 dark:border-gray-700 animate-pulse">
+    <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 animate-pulse">
       <div className="flex justify-between items-start mb-4">
         <div className="space-y-2">
           <div className="h-5 w-32 bg-slate-200 dark:bg-gray-700 rounded" />
@@ -75,11 +75,19 @@ export default function RequestList({
     }
   }, [isMobile, filteredRequestsLength, setItemsPerPage, setCurrentPage]);
 
-  useEffect(() => {
+  const [prevRequests, setPrevRequests] = useState(currentRequests);
+  if (prevRequests !== currentRequests) {
+    setPrevRequests(currentRequests);
     if (isMobile) {
-      setVisibleCount(3);
+      // Keep already-revealed history across list refreshes/polls. Only clamp
+      // when the filtered set shrinks (filter change); never snap back to 3.
+      setVisibleCount((current) => {
+        const nextLen = currentRequests.length;
+        if (nextLen <= 0) return 3;
+        return Math.min(Math.max(current, 3), nextLen);
+      });
     }
-  }, [currentRequests, isMobile]);
+  }
 
   useEffect(() => {
     if (!isMobile || !loadMoreRef.current) return;
@@ -117,65 +125,63 @@ export default function RequestList({
     : currentRequests;
 
   return (
-    <div className="space-y-6">
-      <div className="sm:bg-white dark:bg-gray-800 sm:rounded-xl sm:shadow-sm overflow-hidden sm:border sm:border-gray-200 dark:border-gray-700 sm:p-4 min-h-[400px]">
-        {loading && currentRequests.length === 0 ? (
-          <div className="space-y-4">
-            {[1, 2, 3].map((n) => (
-              <RequestSkeleton key={n} />
-            ))}
+    <div className="space-y-4">
+      {loading && currentRequests.length === 0 ? (
+        <div className="space-y-4">
+          {[1, 2, 3].map((n) => (
+            <RequestSkeleton key={n} />
+          ))}
+        </div>
+      ) : filteredRequestsLength === 0 ? (
+        <div className="p-8 sm:p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="text-6xl text-gray-300 dark:text-gray-600 mb-4">
+            📭
           </div>
-        ) : filteredRequestsLength === 0 ? (
-          <div className="p-12 text-center">
-            <div className="text-7xl text-gray-300 dark:text-gray-600 mb-5">
-              📭
-            </div>
-            <h3 className="text-xl font-medium text-gray-900 dark:text-white mb-3">
-              No requests found
-            </h3>
-            <p className="text-gray-500 dark:text-gray-400 max-w-md mx-auto">
-              No requests match your current filters or search.
-            </p>
+          <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-2">
+            No requests found
+          </h3>
+          <p className="text-sm text-gray-500 dark:text-gray-400 max-w-md mx-auto">
+            No requests match your current filters or search query.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-col gap-4">
+            {visibleRequests
+              .filter((req, index, self) =>
+                index === self.findIndex((r) => r.id === req.id)
+              )
+              .map((request) => (
+                <RequestCard
+                  key={request.id}
+                  request={request}
+                  isSelected={selectedId === request.id}
+                  onSelect={() => {
+                    setSelectedId(request.id);
+                    setShowDetails(true);
+                  }}
+                  onAccept={onAccept}
+                  onReject={onReject}
+                />
+              ))}
           </div>
-        ) : (
-          <>
-            <div className="space-y-4 divide-y divide-gray-200 dark:divide-gray-700">
-              {visibleRequests
-                .filter((req, index, self) =>
-                  index === self.findIndex((r) => r.id === req.id)
-                )
-                .map((request) => (
-                  <RequestCard
-                    key={request.id}
-                    request={request}
-                    isSelected={selectedId === request.id}
-                    onSelect={() => {
-                      setSelectedId(request.id);
-                      setShowDetails(true);
-                    }}
-                    onAccept={onAccept}
-                    onReject={onReject}
-                  />
-                ))}
+
+          {isMobile && visibleCount < currentRequests.length && (
+            <div
+              ref={loadMoreRef}
+              className="flex justify-center py-6 text-sm text-gray-500"
+            >
+              Loading more...
             </div>
+          )}
 
-            {isMobile && visibleCount < currentRequests.length && (
-              <div
-                ref={loadMoreRef}
-                className="flex justify-center py-6 text-sm text-gray-500"
-              >
-                Loading more...
-              </div>
-            )}
-
-            {isMobile && visibleCount >= currentRequests.length && (
-              <div className="flex justify-center py-6 text-sm text-gray-400">
-                No more requests
-              </div>
-            )}
-          </>
-        )}
-      </div>
+          {isMobile && visibleCount >= currentRequests.length && (
+            <div className="flex justify-center py-6 text-sm text-gray-400">
+              No more requests
+            </div>
+          )}
+        </>
+      )}
 
       {!isMobile && totalPages > 1 && (
         <PaginationControls
@@ -206,7 +212,7 @@ function PaginationControls({
   setItemsPerPage: (count: number) => void;
 }) {
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-4 border border-gray-200 dark:border-gray-700">
+    <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm p-4 border border-slate-200 dark:border-slate-800">
       <div className="flex flex-col sm:flex-row items-center justify-end gap-4">
         <div className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
           <span>Show</span>
@@ -216,7 +222,7 @@ function PaginationControls({
               setItemsPerPage(Number(e.target.value));
               setCurrentPage(1);
             }}
-            className="border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200"
+            className="border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#1677FF]/20"
           >
             {[5, 10, 15, 20].map((n) => (
               <option key={n} value={n}>
@@ -231,7 +237,7 @@ function PaginationControls({
           <button
             onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
             disabled={currentPage === 1}
-            className="p-2 rounded-lg border border-gray-300 dark:border-gray-600 disabled:opacity-50"
+            className="min-h-10 min-w-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF]"
           >
             ‹
           </button>
@@ -245,7 +251,7 @@ function PaginationControls({
               setCurrentPage(Math.min(totalPages, currentPage + 1))
             }
             disabled={currentPage === totalPages}
-            className="p-2 rounded-lg border border-gray-300 dark:border-gray-600 disabled:opacity-50"
+            className="min-h-10 min-w-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF]"
           >
             ›
           </button>

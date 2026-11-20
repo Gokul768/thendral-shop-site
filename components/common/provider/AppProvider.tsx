@@ -3,8 +3,8 @@
 import { ReactNode, useEffect, useState } from "react";
 import { ThemeProvider } from "@/components/common/provider/theme-provider";
 import { useAuthStore } from "@/store/authStore";
-import { decrypt } from "@/lib/crypto";
 import FCMNotification from "@/components/FCMNotification";
+import AndroidBackSwipe from "@/components/common/AndroidBackSwipe";
 
 export default function AppProviders({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
@@ -26,7 +26,7 @@ export default function AppProviders({ children }: { children: ReactNode }) {
         // before deciding whether the token is gone.
         setTimeout(() => {
           const state = useAuthStore.getState();
-          if (!state.accessToken && window.location.pathname !== "/" && !window.location.pathname.startsWith("/login")) {
+          if (!state.accessToken && window.location.pathname.startsWith("/dashboard")) {
             window.location.replace("/?reason=tab_logout");
           }
         }, 200);
@@ -55,9 +55,12 @@ export default function AppProviders({ children }: { children: ReactNode }) {
     window.addEventListener("storage", handleStorageChange);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
-    setHydrated(true);
+    const timer = setTimeout(() => {
+      setHydrated(true);
+    }, 0);
 
     return () => {
+      clearTimeout(timer);
       window.removeEventListener("storage", handleStorageChange);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
@@ -76,6 +79,7 @@ export default function AppProviders({ children }: { children: ReactNode }) {
   return (
     <ThemeProvider>
       <FCMNotification />
+      <AndroidBackSwipe />
       {children}
     </ThemeProvider>
   );

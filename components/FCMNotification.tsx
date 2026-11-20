@@ -7,9 +7,10 @@ import { useAuthStore } from "@/store/authStore";
 import toast from "react-hot-toast";
 import { useNotificationStore } from "@/store/notificationStore";
 
+import type { MessagePayload } from "firebase/messaging";
+
 // FCM Topics supported
-const FCM_TOPICS = ["news", "alerts"] as const;
-type FcmTopic = typeof FCM_TOPICS[number];
+type FcmTopic = "news" | "alerts";
 
 const TOPIC_CONFIG: Record<FcmTopic, { icon: string; defaultUrl: string }> = {
     news: { icon: "📰", defaultUrl: "/dashboard/news" },
@@ -17,8 +18,9 @@ const TOPIC_CONFIG: Record<FcmTopic, { icon: string; defaultUrl: string }> = {
 };
 
 // Detect topic from FCM message payload
-function detectTopic(payload: any): FcmTopic {
-    const type = payload?.data?.type || payload?.data?.topic || payload?.from || "";
+function detectTopic(payload: MessagePayload | Record<string, unknown> | null | undefined): FcmTopic {
+    const data = (payload as { data?: Record<string, string>; from?: string })?.data;
+    const type = data?.type || data?.topic || (payload as { from?: string })?.from || "";
     if (type.includes("alert")) return "alerts";
     return "news";
 }
@@ -101,7 +103,7 @@ export default function FCMNotification() {
             if (!active) return;
 
             // ── Step 4: Shared handler ──────────────────────────────────────────────
-            const handleAddNotification = (payload: any) => {
+            const handleAddNotification = (payload: MessagePayload) => {
                 const title = payload.data?.title || payload.notification?.title || "Notification";
                 const body = payload.data?.body || payload.notification?.body || "";
                 const id = payload?.messageId || payload?.data?.id || Math.random().toString(36).substring(7);
@@ -127,7 +129,7 @@ export default function FCMNotification() {
             }
 
             // ── Step 5B: Foreground message listener ────────────────────────────────
-            const unsub = await onMessageListener((payload: any) => {
+            const unsub = await onMessageListener((payload: MessagePayload) => {
                 console.log("🔔 [FCM Web] Foreground message:", payload);
 
                 if (payload?.data || payload?.notification) {

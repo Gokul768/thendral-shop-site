@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useShopStore, ShopStore } from "@/store/shopStore";
-import { useServiceRequestStore } from "@/store/request.store";
+import { claimRequestId, DETAIL_ID_UNRESOLVED_MESSAGE, ONLINE_CLAIM_QUEUE_ID_REQUIRED_MESSAGE, queueActionId, QUEUE_ID_REQUIRED_MESSAGE, requestDetailId, useServiceRequestStore } from "@/store/request.store";
 import { useMqttNewRequest } from "@/hooks/useMqttNewRequest";
 import NewRequestAlert from "@/components/common/NewRequestAlert";
 import toast from "react-hot-toast";
@@ -14,8 +14,10 @@ export default function MqttRequestListener() {
     const shopId = shop?.id;
     const isOnline = shop?.is_online ?? false;
 
-    const { accept, reject, fetchRequests, setHighlightedRequestId } = useServiceRequestStore();
-    const { incoming, dismiss } = useMqttNewRequest(shopId, isOnline);
+    const { accept, claimOnline, reject, fetchRequests, setHighlightedRequestId } = useServiceRequestStore();
+    const { incoming, dismiss } = useMqttNewRequest(shopId, Boolean(shopId));
+
+    const activeIncoming = incoming;
 
     const lastNotifiedId = useRef<string | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -57,7 +59,7 @@ export default function MqttRequestListener() {
 
     // Handle Notifications and Sound when new request arrives
     useEffect(() => {
-        if (!incoming || !isOnline || lastNotifiedId.current === incoming.request.id) return;
+        if (!activeIncoming || lastNotifiedId.current === activeIncoming.request.id) return;
 
         // Play alert sound
         const playAlert = () => {
@@ -75,9 +77,9 @@ export default function MqttRequestListener() {
         if (document.visibilityState === "hidden") {
             if ("Notification" in window && Notification.permission === "granted") {
                 const notification = new Notification("New Service Request! 🔔", {
-                    body: `${incoming.request.customerName} requested ${incoming.request.serviceName}`,
+                    body: `${activeIncoming.request.customerName} requested ${activeIncoming.request.serviceName}`,
                     icon: "/favicon.ico",
-                    tag: incoming.request.id,
+                    tag: activeIncoming.request.id,
                     requireInteraction: true,
                 });
 
@@ -89,50 +91,139 @@ export default function MqttRequestListener() {
             }
         }
 
-        lastNotifiedId.current = incoming.request.id;
-    }, [incoming, isOnline, router, stopAlert]);
+        lastNotifiedId.current = activeIncoming.request.id;
+    }, [activeIncoming, router, stopAlert]);
+
+    const resolveShopId = useCallback(() => {
+        const activeShopId = shopId?.trim() || "";
+        if (!activeShopId) {
+            toast.error("Shop information not available");
+            return "";
+        }
+        return activeShopId;
+    }, [shopId]);
 
     const handleAccept = useCallback(async () => {
-        if (!incoming || !shopId) return;
-        const requestId = incoming.request.id;
-        try {
-            await accept(requestId, shopId);
-            toast.success("✅ Request accepted!");
-            stopAlert();
-            router.push("/dashboard/requests");
-            setHighlightedRequestId(requestId);
-            dismiss();
-            setTimeout(() => shopId && fetchRequests(shopId, false), 1500);
-        } catch {
-            toast.error("Failed to accept request");
+        if (!activeIncoming) return;
+        const isOnlineUpload = activeIncoming.request.deliveryMode === "online_upload";
+        if (isOnlineUpload) {
+            const claimId = claimRequestId(activeIncoming.request);
+            if (!claimId) {
+                toast.error(ONLINE_CLAIM_QUEUE_ID_REQUIRED_MESSAGE);
+                return;
+            }
+            try {
+                const claimed = await claimOnline(claimId);
+                toast.success("Order claimed. Live chat is open.");
+                stopAlert();
+                const detailsId = claimed.queueId || claimed.id || claimId;
+                const params = new URLSearchParams({
+                    tab: "online",
+                    status: "taken",
+                    id: detailsId,
+                });
+                router.push(`/dashboard/requests?${params.toString()}`);
+                setHighlightedRequestId(detailsId);
+                if (incoming) dismiss();
+                setTimeout(() => shopId && fetchRequests(shopId, false), 1500);
+            } catch (err: unknown) {
+                const status = (err as { status?: number; response?: { status?: number } })?.status
+                    ?? (err as { response?: { status?: number } })?.response?.status;
+                const message = err instanceof Error ? err.message : "Failed to claim order";
+                if (status === 409 || message.includes("already been claimed")) {
+                    toast.error("This order has already been claimed by another center.");
+                    stopAlert();
+                    if (incoming) dismiss();
+                    return;
+                }
+                toast.error(message);
+            }
+            return;
         }
-    }, [incoming, shopId, accept, fetchRequests, stopAlert, dismiss, router, setHighlightedRequestId]);
+
+        const requestId = queueActionId(activeIncoming.request);
+        const activeShopId = resolveShopId();
+        if (!activeShopId) return;
+        if (!requestId) {
+            toast.error(QUEUE_ID_REQUIRED_MESSAGE);
+            return;
+        }
+
+        try {
+            const accepted = await accept(requestId, activeShopId);
+            toast.success(
+                accepted.deliveryMode === "direct_visit" || activeIncoming.request.deliveryMode === "direct_visit"
+                    ? "Request accepted. Waiting for customer OTP."
+                    : "Request accepted.",
+            );
+            if (!requestDetailId(accepted)) {
+                toast.error(DETAIL_ID_UNRESOLVED_MESSAGE);
+            }
+            stopAlert();
+            const detailsId = requestDetailId(accepted) || accepted.id || requestId;
+            const isDirectVisit =
+                accepted.deliveryMode === "direct_visit" ||
+                activeIncoming.request.deliveryMode === "direct_visit";
+            const params = new URLSearchParams({
+                tab: isDirectVisit ? "direct_visit" : "online",
+                id: detailsId,
+            });
+            if (isDirectVisit) params.set("status", "taken");
+            router.push(`/dashboard/requests?${params.toString()}`);
+            setHighlightedRequestId(detailsId);
+            if (incoming) dismiss();
+            setTimeout(() => shopId && fetchRequests(shopId, false), 1500);
+        } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : "Failed to accept request";
+            toast.error(message);
+        }
+    }, [activeIncoming, resolveShopId, shopId, accept, claimOnline, stopAlert, router, setHighlightedRequestId, incoming, dismiss, fetchRequests]);
 
     const handleReject = useCallback(async () => {
-        if (!incoming || !shopId) return;
+        if (!activeIncoming) return;
+        const requestId = queueActionId(activeIncoming.request);
+        const activeShopId = resolveShopId();
+        if (!activeShopId) return;
+        if (!requestId) {
+            toast.error(QUEUE_ID_REQUIRED_MESSAGE);
+            return;
+        }
+        if (activeIncoming.request.deliveryMode === "online_upload") {
+            stopAlert();
+            if (incoming) dismiss();
+            return;
+        }
         const reason = "Shop unavailable at this time";
+
         try {
-            await reject(incoming.request.id, shopId, reason);
+            await reject(requestId, activeShopId, reason);
             toast.success("Request rejected");
             stopAlert();
-            dismiss();
+            if (incoming) dismiss();
             setTimeout(() => shopId && fetchRequests(shopId, false), 1500);
-        } catch {
-            toast.error("Failed to reject request");
+        } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : "Failed to reject request";
+            toast.error(message);
         }
-    }, [incoming, shopId, reject, fetchRequests, stopAlert, dismiss]);
+    }, [activeIncoming, resolveShopId, shopId, reject, fetchRequests, stopAlert, dismiss, incoming]);
 
-    if (!incoming || !isOnline) return null;
+    // Close / timer expiry only — never calls Reject.
+    const handleClose = useCallback(() => {
+        stopAlert();
+        dismiss();
+    }, [stopAlert, dismiss]);
 
     return (
-        <NewRequestAlert
-            request={incoming.request}
-            onAccept={handleAccept}
-            onReject={handleReject}
-            onClose={() => {
-                stopAlert();
-                dismiss();
-            }}
-        />
+        <>
+            {activeIncoming && (
+                <NewRequestAlert
+                    request={activeIncoming.request}
+                    onAccept={handleAccept}
+                    onReject={handleReject}
+                    onClose={handleClose}
+                />
+            )}
+
+        </>
     );
 }

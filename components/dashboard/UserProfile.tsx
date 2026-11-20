@@ -1,105 +1,44 @@
 "use client";
 
+import { useMemo } from "react";
 import { HeaderUserData } from "./DesktopHeader";
-import { SidebarIcon } from "../ui/SidebarIcon";
+import { useAuthStore } from "@/store/authStore";
 
 interface UserProfileProps {
-  isOnline: boolean;
-  toggleOnlineStatus: (next: boolean) => void;
-  loading: boolean;
   userData: HeaderUserData | null;
-  icon?: {
-    default: string;
-  };
 }
 
-export function UserProfile({
-  isOnline,
-  toggleOnlineStatus,
-  loading,
-  userData,
-}: UserProfileProps) {
+export function UserProfile({ userData }: UserProfileProps) {
+  const user = useAuthStore((state) => state.user);
+  const verified = Boolean(user?.mobile_verified || user?.email_verified);
+
+  const initial = useMemo(() => {
+    const rawName = (userData?.name || user?.name || "").trim();
+    if (!rawName) return userData?.avatarInitial || "M";
+    const parts = rawName.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return rawName.slice(0, 1).toUpperCase();
+  }, [userData?.name, userData?.avatarInitial, user?.name]);
+
+  const displayName = userData?.name || user?.name || "Merchant";
+
   return (
-    <div className="flex items-center space-x-6">
-      {/* Shop Location */}
-      <div className="flex items-center space-x-2 text-sm text-gray-600 dark:text-gray-400">
-        <SidebarIcon
-          src="/assets/icons/ic_location.svg"
-          size={20}
-          alt="Location Icon"
-        />
-        {userData?.shop_location ? (
-          <span
-            className="max-w-[120px] truncate cursor-help"
-            title={userData.shop_location}
-          >
-            {userData.shop_location.slice(0, 14)}
-            {userData.shop_location.length > 12 && "..."}
+    <div className="flex items-center gap-2 pl-1">
+      <div className="w-8 h-8 rounded-lg bg-[#1677FF] text-white font-bold flex items-center justify-center text-sm shadow-2xs shrink-0">
+        {initial}
+      </div>
+      <div className="flex flex-col leading-tight">
+        <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[120px]">
+          {displayName}
+        </span>
+        {verified ? (
+          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+            Verified
           </span>
         ) : (
-          <span>Location unavailable</span>
-        )}
-      </div>
-
-      {/* Toggle + Profile */}
-      <div className="flex items-center space-x-3">
-        {/* ONLINE / OFFLINE ICON TOGGLE */}
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => toggleOnlineStatus(!isOnline)}
-          aria-label={isOnline ? "Go offline" : "Go online"}
-          title={isOnline ? "Go offline" : "Go online"}
-          className={`transition-opacity ${
-            loading ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
-          }`}
-        >
-          <SidebarIcon
-            src={
-              isOnline
-                ? "/assets/icons/ic_online.svg"
-                : "/assets/icons/ic_offline.svg"
-            }
-            size={30}
-            alt={isOnline ? "Online" : "Offline"}
-            className={
-              isOnline
-                ? "text-green-500 dark:text-green-400"
-                : "text-gray-400 dark:text-gray-500"
-            }
-          />
-        </button>
-
-        {loading ? (
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-full bg-gray-300 dark:bg-gray-600 animate-pulse" />
-            <div className="space-y-2">
-              <div className="h-4 w-24 bg-gray-300 dark:bg-gray-600 rounded animate-pulse" />
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-full bg-gradient-to-r from-blue-500 to-indigo-600 flex items-center justify-center">
-              <span className="text-white font-semibold text-base">
-                {userData?.avatarInitial || "U"}
-              </span>
-            </div>
-
-            <div className="flex flex-col">
-              <span className="font-medium text-gray-900 dark:text-white">
-                {userData?.name || "User"}
-              </span>
-              <span
-                className={`text-xs ${
-                  isOnline
-                    ? "text-green-600 dark:text-green-400"
-                    : "text-gray-500 dark:text-gray-400"
-                }`}
-              >
-                {isOnline ? "Online" : "Offline"}
-              </span>
-            </div>
-          </div>
+          <span className="text-[10px] text-slate-400">Merchant</span>
         )}
       </div>
     </div>

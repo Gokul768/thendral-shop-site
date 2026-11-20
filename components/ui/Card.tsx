@@ -10,7 +10,7 @@ export const Card = ({ children, className = "", onClick }: CardProps) => {
     return (
         <div
             onClick={onClick}
-            className={`bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm transition-all duration-200 ${onClick ? "cursor-pointer hover:shadow-md active:scale-[0.98]" : ""
+            className={`rounded-2xl border border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900 ${onClick ? "cursor-pointer hover:border-slate-300" : ""
                 } ${className}`}
         >
             {children}

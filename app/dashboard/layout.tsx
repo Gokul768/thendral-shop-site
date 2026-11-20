@@ -1,9 +1,11 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { useAuthStore } from '@/store/authStore';
 import { useShopStore } from '@/store/shopStore';
+import { isTokenValid, checkAndRenewSession, hasAcceptedTerms, checkUserProfile } from '@/lib/auth';
+import { hasOwnShop } from '@/lib/post-otp-navigation';
 
 import { DesktopSidebar } from '@/components/dashboard/DesktopSidebar';
 import { DesktopHeader, HeaderUserData } from '@/components/dashboard/DesktopHeader';
@@ -12,6 +14,8 @@ import { MobileBottomNav } from '@/components/dashboard/MobileBottomNav';
 import DisclaimerDialog from '@/components/dashboard/Disclaimer';
 import AgreementDialog from '@/components/dashboard/Agreement';
 import MqttRequestListener from '@/components/common/MqttRequestListener';
+import toast from 'react-hot-toast';
+import { performServerLogout } from '@/lib/api';
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -19,7 +23,16 @@ interface DashboardLayoutProps {
 
 export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const router = useRouter();
-  const { user, accessToken, logout } = useAuthStore();
+  const pathname = usePathname();
+  const isDashboard = pathname === '/dashboard';
+  const isMessages = pathname?.startsWith('/dashboard/messages');
+  const { user, accessToken } = useAuthStore();
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    await performServerLogout();
+  };
   const {
     shop,
     loading: shopLoading,
@@ -29,60 +42,121 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     toggleLoading,
   } = useShopStore();
 
-  const [showNotifications, setShowNotifications] = useState(false);
-  const [userData, setUserData] = useState<HeaderUserData | null>(null);
+  const handleToggleOnlineStatus = async (next: boolean) => {
+    try {
+      await toggleOnline(next);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to update online status";
+      toast.error(message);
+    }
+  };
 
+  const [showNotifications, setShowNotifications] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [shopLoaded, setShopLoaded] = useState(false);
 
   const [showDisclaimer, setShowDisclaimer] = useState(false);
   const [disclaimerChecked, setDisclaimerChecked] = useState(false);
-  const [showAgreement, setShowAgreement] = useState(false);
+  const [agreementDismissed, setAgreementDismissed] = useState(false);
+  const [profileVerified, setProfileVerified] = useState(false);
 
   const isOnline = shop?.is_online ?? false;
 
   const toggleNotifications = () => setShowNotifications((v) => !v);
 
   useEffect(() => {
-    setHydrated(true);
+    const markReady = () => {
+      if (useAuthStore.persist.hasHydrated() && useShopStore.persist.hasHydrated()) {
+        setHydrated(true);
+      }
+    };
+    markReady();
+    const unsubAuth = useAuthStore.persist.onFinishHydration(markReady);
+    const unsubShop = useShopStore.persist.onFinishHydration(markReady);
+    return () => {
+      unsubAuth();
+      unsubShop();
+    };
   }, []);
 
   useEffect(() => {
     if (!hydrated) return;
+    let cancelled = false;
 
-    if (!accessToken) {
-      router.replace("/");
-    }
-  }, [hydrated, accessToken, router]);
+    const resolveAccess = async () => {
+      if (!accessToken || !user?.id) {
+        router.replace("/login");
+        return;
+      }
+
+      if (!isTokenValid(accessToken)) {
+        const renewed = await checkAndRenewSession();
+        if (cancelled) return;
+        if (!renewed) {
+          router.replace("/login");
+          return;
+        }
+      }
+
+      let shopRecord = useShopStore.getState().shop;
+      if (!hasOwnShop(shopRecord, user.id)) {
+        await fetchShopByUser(user.id);
+        if (cancelled) return;
+        shopRecord = useShopStore.getState().shop;
+      }
+
+      if (hasOwnShop(shopRecord, user.id)) {
+        setProfileVerified(true);
+        return;
+      }
+
+      if (!hasAcceptedTerms(user.id)) {
+        router.replace("/terms");
+        return;
+      }
+
+      const profile = await checkUserProfile();
+      if (cancelled) return;
+      const verifiedShop = profile.shop || useShopStore.getState().shop;
+      if (hasOwnShop(verifiedShop, user.id)) {
+        setProfileVerified(true);
+        return;
+      }
+
+      // Never allow Dashboard access without a valid shop owned by the logged-in user
+      router.replace("/register");
+      return;
+    };
+
+    resolveAccess();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, accessToken, user?.id, router, fetchShopByUser]);
 
   useEffect(() => {
     // 1. If no user or no token yet, don't fetch
     if (!user?.id || !accessToken) return;
 
-    // 2. Only fetch if we don't have a shop OR if the current shop belongs to a different user
-    // This prevents infinite loops if fetchShopByUser is called repeatedly
-    if (!shop || shop.user?.id !== user.id) {
-      if (shopLoaded) return; // Prevent multiple simultaneous attempts
+    if (shopLoaded) return;
 
-      console.log("🏪 Dashboard fetching shop for user:", user.id);
-      fetchShopByUser(user.id).finally(() => {
-        setShopLoaded(true);
-      });
-    } else {
+    fetchShopByUser(user.id).finally(() => {
       setShopLoaded(true);
-    }
-  }, [user?.id, accessToken, shop, shopLoaded, fetchShopByUser]);
+    });
+  }, [user?.id, accessToken, shopLoaded, fetchShopByUser]);
 
   useEffect(() => {
     if (!hydrated) return;
 
-    const accepted = localStorage.getItem("thendral_disclaimer_accepted");
+    const timer = setTimeout(() => {
+      const accepted = localStorage.getItem("thendral_disclaimer_accepted");
+      if (!accepted) {
+        setShowDisclaimer(true);
+      }
+      setDisclaimerChecked(true);
+    }, 0);
 
-    if (!accepted) {
-      setShowDisclaimer(true);
-    }
-
-    setDisclaimerChecked(true);
+    return () => clearTimeout(timer);
   }, [hydrated]);
 
   const handleAcceptDisclaimer = () => {
@@ -91,37 +165,27 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   };
 
   // Sequence logic: Disclaimer -> Agreement -> Dashboard
-  useEffect(() => {
-    if (!disclaimerChecked) return;
+  const showAgreement = disclaimerChecked && !showDisclaimer && !agreementDismissed && Boolean(shop && !shop.service_agreement);
 
-    // 1. If disclaimer not accepted, don't show agreement yet
-    if (showDisclaimer) {
-      setShowAgreement(false);
-      return;
-    }
-
-    // 2. If disclaimer accepted, check if shop needs to sign agreement
-    if (shop && !shop.service_agreement) {
-      setShowAgreement(true);
-    } else {
-      setShowAgreement(false);
-    }
-  }, [disclaimerChecked, showDisclaimer, shop]);
-
-  useEffect(() => {
-    if (!user) return;
-
-    setUserData({
-      name: user.name || 'User',
-      email: user.email_id || 'no-email',
-      shop_name: shop?.name,
-      shop_location: shop?.address,
-      avatarInitial: (user.name?.charAt(0) || 'U').toUpperCase(),
-    });
-  }, [user, shop]);
+  const userData: HeaderUserData | null = user
+    ? {
+        name: user.name || 'User',
+        email: user.email_id || 'no-email',
+        shop_name: shop?.name,
+        shop_location: shop?.address,
+        shop_id: shop?.shop_id,
+        avatarInitial: (user.name?.charAt(0) || 'U').toUpperCase(),
+      }
+    : null;
 
 
-  if (!accessToken || !hydrated) return null;
+  if (!accessToken || !hydrated || !profileVerified) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-gray-900">
+        <div className="h-10 w-10 animate-spin rounded-full border-2 border-slate-200 border-t-[#1677FF]" />
+      </div>
+    );
+  }
 
   // ─── STEP 1: Show Disclaimer ───
   if (showDisclaimer) {
@@ -133,7 +197,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   // ─── STEP 2: Show Agreement (only if not signed) ───
   if (showAgreement && shop) {
     return (
-      <AgreementDialog onAccept={() => setShowAgreement(false)} />
+      <AgreementDialog onAccept={() => setAgreementDismissed(true)} />
     );
   }
 
@@ -142,7 +206,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     if (shopLoading || !shopLoaded) {
       return (
         <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-white dark:bg-gray-900">
-          <div className="h-10 w-10 animate-spin rounded-full border-4 border-gray-200 border-b-green-600" />
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-sky-100 border-b-[#1677FF]" />
           <p className="text-sm text-gray-600 dark:text-gray-300">Loading your shop...</p>
         </div>
       );
@@ -164,7 +228,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               fetchShopByUser(user.id);
             }
           }}
-          className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700"
+          className="rounded-xl bg-[#1677FF] px-4 py-2 text-sm font-medium text-white hover:bg-[#0E63D8]"
         >
           Retry
         </button>
@@ -174,30 +238,47 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
 
   return (
-    <div className="min-h-screen bg-slate-50 sm:bg-white dark:bg-gray-900/95">
+    <div className="min-h-screen bg-slate-50 sm:bg-white lg:bg-[#F7F8FA] dark:bg-slate-950">
 
       <MobileHeader
         isOnline={isOnline}
-        toggleOnlineStatus={toggleOnline}
+        toggleOnlineStatus={handleToggleOnlineStatus}
+        loading={toggleLoading}
         userData={userData}
       />
 
-      <DesktopSidebar handleLogout={logout} />
+      <DesktopSidebar handleLogout={handleLogout} />
 
       <DesktopHeader
         showNotifications={showNotifications}
         toggleNotifications={toggleNotifications}
         isOnline={isOnline}
-        toggleOnlineStatus={toggleOnline}
+        toggleOnlineStatus={handleToggleOnlineStatus}
         toggleLoading={toggleLoading}
         userData={userData}
       />
 
-      <main className="lg:ml-64 min-h-screen bg-slate-50 dark:bg-gray-900 rounded-lg">
-        <div className="lg:mt-20 lg:p-8">
+      <main
+        className={`lg:ml-[288px] relative z-0 ${
+          isMessages
+            ? "h-[100vh] h-[100dvh] overflow-hidden"
+            : isDashboard
+            ? "max-md:h-[100dvh] max-md:overflow-hidden md:min-h-screen md:overflow-visible"
+            : "min-h-screen"
+        } bg-[#F7F8FA] dark:bg-slate-950`}
+      >
+        <div
+          className={
+            isDashboard
+              ? "max-md:h-full max-md:flex max-md:flex-col max-md:overflow-hidden max-md:px-3.5 max-md:pt-[calc(env(safe-area-inset-top,0px)+56px+10px)] max-md:pb-[70px] md:block md:min-h-screen md:overflow-visible md:px-6 md:pt-[calc(env(safe-area-inset-top,0px)+56px+16px)] md:pb-24 lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:pb-8"
+              : isMessages
+              ? "messages-layout-container h-full max-md:p-0 max-md:pt-[calc(env(safe-area-inset-top,0px)+56px)] [body[data-hide-bottom-nav='true']_&]:max-md:pt-0 max-md:pb-16 [body[data-hide-bottom-nav='true']_&]:max-md:pb-0 md:p-3 lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:pb-3.5 overflow-hidden"
+              : "pt-[calc(env(safe-area-inset-top,0px)+56px+10px)] sm:pt-[calc(env(safe-area-inset-top,0px)+56px+16px)] lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:mt-0 px-3.5 sm:px-6 pb-32 pb-safe lg:pb-8"
+          }
+        >
           {shop ? children : (
             <div className="flex items-center justify-center p-12">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-green-500" />
+              <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-200 border-t-[#1677FF]" />
             </div>
           )}
         </div>
@@ -206,7 +287,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       <MobileBottomNav />
 
       {/* ── Real-time MQTT new-request listener & alert popup ── */}
-      {isOnline && <MqttRequestListener />}
+      {(isOnline || process.env.NODE_ENV !== 'production') && <MqttRequestListener />}
     </div>
   );
 }

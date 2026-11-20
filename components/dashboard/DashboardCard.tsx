@@ -17,31 +17,32 @@ export function DashboardCard({
 }: DashboardCardProps) {
   return (
     <>
-      <div className="sm:hidden rounded-2xl p-5 bg-gradient-to-r from-blue-100 to-blue-200 dark:from-blue-900/40 dark:to-blue-800/40 border border-blue-200 dark:border-blue-800 shadow-sm ">
+      <div className="sm:hidden rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex justify-between items-center">
           <div>
-            <p className="text-2xl font-bold text-gray-900 dark:text-white">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">{title}</p>
+            <p className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums dark:text-white">
               {value}
-            </p>
-            <p className="text-sm text-gray-600 dark:text-gray-300 mt-1">
-              {title}
             </p>
           </div>
         </div>
       </div>
-      <div className="hidden sm:flex p-5 rounded-xl bg-white dark:bg-black/20 border border-gray-200 dark:border-gray-600 shadow-sm flex-col hover:bg-gray-50 dark:hover:bg-gray-800 transition">
-        <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+      <div className="relative hidden min-h-[7.25rem] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 sm:flex">
+        <span className="absolute inset-y-3 left-0 w-[3px] rounded-full bg-[#1677FF]" />
+        <p className="pl-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">
           {title}
         </p>
 
-        <div className="flex justify-between items-end">
-          <SidebarIcon
-            src={icon.default}
-            size={40}
-            alt={title}
-            className="dark:invert"
-          />
-          <p className="text-xl font-bold text-gray-900 dark:text-white">
+        <div className="mt-auto flex items-end justify-between pl-3 pt-4">
+          <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#E8F1FF] text-[#1677FF] dark:bg-blue-950/50">
+            <SidebarIcon
+              src={icon.default}
+              size={22}
+              alt={title}
+              className="dark:invert"
+            />
+          </span>
+          <p className="text-[1.65rem] font-semibold leading-none tracking-tight text-slate-900 tabular-nums dark:text-white">
             {value}
           </p>
         </div>

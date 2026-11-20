@@ -1,5 +1,30 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import { StateStorage } from 'zustand/middleware';
+
+const safeNotificationStorage: StateStorage = {
+    getItem: (name: string): string | null => {
+        if (typeof localStorage === 'undefined') return null;
+        try {
+            const val = localStorage.getItem(name);
+            if (!val || !val.trim()) return null;
+            JSON.parse(val);
+            return val;
+        } catch {
+            try { localStorage.removeItem(name); } catch {}
+            return null;
+        }
+    },
+    setItem: (name: string, value: string): void => {
+        if (typeof localStorage === 'undefined') return;
+        try { localStorage.setItem(name, value); } catch {}
+    },
+    removeItem: (name: string): void => {
+        if (typeof localStorage === 'undefined') return;
+        try { localStorage.removeItem(name); } catch {}
+    },
+};
+
 
 export interface Notification {
     id: string;
@@ -8,7 +33,7 @@ export interface Notification {
     time: string;
     unread: boolean;
     type?: 'news' | 'alerts';
-    data?: any;
+    data?: Record<string, unknown>;
 }
 
 interface NotificationState {
@@ -69,7 +94,7 @@ export const useNotificationStore = create<NotificationState>()(
         }),
         {
             name: 'notification-storage',
-            storage: createJSONStorage(() => localStorage),
+            storage: createJSONStorage(() => safeNotificationStorage),
         }
     )
 );

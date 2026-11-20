@@ -22,7 +22,7 @@ export default function PrivacyPolicyPage() {
       {/* Content */}
       <section className="bg-white dark:bg-gray-900 py-12">
         <div className="max-w-4xl mx-auto px-4">
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg p-8 border border-gray-200 dark:border-gray-700">
+          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg p-5 sm:p-8 border border-gray-200 dark:border-gray-700">
 
             <h2 className="text-3xl font-bold mb-6 text-gray-900 dark:text-gray-100">
               Introduction

@@ -8,4 +8,5 @@ export interface AuthResponse {
   refreshToken?: string | null;
   expiresIn?: number | null;
   tokenType?: string | null;
+  isProfileComplete?: boolean;
 }

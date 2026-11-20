@@ -3,153 +3,190 @@
 import { useUIStore } from "@/store/ui.store";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
-import { FiX } from "react-icons/fi";
+import { FiX, FiFileText, FiArrowRight } from "react-icons/fi";
 
 interface Props {
   open: boolean;
   onCancel: () => void;
   onClose: () => void;
-  onConfirm: (refId: string) => Promise<void>;
+  onConfirm: (refId: string, file: File) => Promise<void>;
   title?: string;
   placeholder?: string;
   showCloseButton?: boolean;
+  serviceName?: string;
+  customerName?: string;
+  amount?: number;
 }
 
 export function ReferenceIdModal({
   open,
   onCancel,
   onConfirm,
-  title = "Update Status",
-  placeholder = "Reference Number",
+  title = "Complete & Mark as Applied",
+  placeholder = "Enter reference number (e.g. 154525544)",
   showCloseButton = true,
+  serviceName,
+  customerName,
+  amount,
 }: Props) {
   const [refId, setRefId] = useState("");
+  const [slip, setSlip] = useState<File | null>(null);
+  const [slipError, setSlipError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const { openModal, closeModal } = useUIStore();
 
   useEffect(() => {
-    if (open) openModal();
+    if (open) {
+      setRefId("");
+      setSlip(null);
+      setSlipError("");
+      openModal();
+    }
     return () => closeModal();
   }, [open, openModal, closeModal]);
 
   if (!open) return null;
 
-
   const handleSubmit = async () => {
+    if (submitting) return;
     if (!refId.trim()) {
-      toast.error("Enter reference number");
+      toast.error("Enter the acknowledgment number");
       return;
     }
-
+    if (!slip) {
+      setSlipError("Acknowledgment slip is required");
+      return;
+    }
+    setSubmitting(true);
     try {
-      await onConfirm(refId.trim());
-      toast.success("Reference added successfully");
+      if (!slip) {
+        setSlipError("Acknowledgment slip is required");
+        return;
+      }
+      await onConfirm(refId.trim(), slip);
       setRefId("");
+      setSlip(null);
       onCancel();
-    } catch (err) {
-      toast.error("Something went wrong");
+    } catch {
+      // The request handler reports the failure and leaves this dialog open.
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") handleSubmit();
-  };
+  const fee = Number.isFinite(amount) ? `₹${Number(amount).toFixed(2)}` : null;
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-black/40 flex items-center justify-center md:p-4 modal">
-
-      <div className="hidden md:block bg-white dark:bg-gray-800 rounded-xl shadow-lg w-full max-w-sm animate-in fade-in zoom-in-95 duration-200 ">
-
-        {/* Header */}
-        <div className="relative p-5 border-b dark:border-gray-700">
-          <h3 className="text-lg font-semibold pr-8">{title}</h3>
-
+    <div className="fixed inset-0 z-[9999] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overscroll-none animate-in fade-in duration-150">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl w-full max-w-[560px] max-h-[90vh] overflow-y-auto border border-slate-200/90 dark:border-slate-800 animate-in zoom-in-95 duration-150 overflow-hidden">
+        <div className="flex items-start justify-between gap-3 px-5 pt-5">
+          <div className="flex items-start gap-3">
+            <span className="h-9 w-9 rounded-xl bg-blue-50 text-[#1677FF] dark:bg-blue-950/60 dark:text-blue-300 flex items-center justify-center shrink-0">
+              <FiFileText className="w-4 h-4" />
+            </span>
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{title}</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Enter the acknowledgment number and attach the slip. Both are sent together.</p>
+            </div>
+          </div>
           {showCloseButton && (
             <button
+              type="button"
               onClick={onCancel}
-              className="absolute right-4 top-1/2 -translate-y-1/2 p-1.5 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+              aria-label="Close"
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded-lg transition"
             >
               <FiX className="w-5 h-5" />
             </button>
           )}
         </div>
 
-        {/* Input */}
-        <div className="p-5">
+        {(serviceName || customerName || fee) && (
+          <p className="px-5 mt-4 text-sm text-slate-600 dark:text-slate-300">
+            {serviceName && <><span className="text-slate-400 dark:text-slate-400">Service</span> <span className="font-semibold text-slate-900 dark:text-white">{serviceName}</span></>}
+            {customerName && <> <span className="text-slate-300 dark:text-slate-600">·</span> <span className="text-slate-400 dark:text-slate-400">Citizen</span> <span className="font-medium text-slate-900 dark:text-white">{customerName}</span></>}
+            {fee && <> <span className="text-slate-300 dark:text-slate-600">·</span> <span className="text-slate-400 dark:text-slate-400">Fee</span> <span className="font-semibold text-[#1677FF] dark:text-blue-400">{fee}</span></>}
+          </p>
+        )}
+
+        <div className="px-5 py-4">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-750 bg-slate-50/40 dark:bg-slate-850/60 p-4">
+            <p className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 dark:text-slate-500 text-center">STATUS PROGRESSION</p>
+            <div className="mt-3 flex items-center justify-center gap-4 text-sm">
+              <div className="text-center">
+                <p className="text-[11px] text-amber-500 font-semibold">CURRENT STATE</p>
+                <p className="font-semibold text-slate-800 dark:text-white">Processing</p>
+              </div>
+              <div className="text-[#1677FF] dark:text-blue-400 text-center">
+                <FiArrowRight className="w-4 h-4 mx-auto" />
+                <p className="text-[10px] font-semibold">APPLY</p>
+              </div>
+              <div className="text-center">
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">TARGET STATE</p>
+                <p className="font-semibold text-emerald-700 dark:text-emerald-300">Applied</p>
+              </div>
+            </div>
+          </div>
+
+          <label className="mt-4 block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Acknowledgment number <span className="text-rose-500">*</span>
+          </label>
           <input
             value={refId}
             onChange={(e) => setRefId(e.target.value)}
-            onKeyDown={handleKeyDown}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
             placeholder={placeholder}
             autoFocus
-            className="w-full border px-4 py-3 rounded-lg  bg-transparent"
+            className="mt-2 w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-xl px-3 py-2.5 text-sm outline-none focus:border-[#1677FF] focus:ring-2 focus:ring-[#1677FF]/20 transition"
           />
 
-          <p className="text-xs text-gray-500 mt-3">
-            Press Enter to submit or click Submit
-          </p>
+          <label className="mt-4 block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Acknowledgment slip <span className="text-rose-500">*</span>
+          </label>
+          <div className="mt-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-850/40 p-3.5">
+            <label className="inline-flex items-center justify-center min-h-10 px-3.5 py-2 rounded-xl bg-[#1677FF] hover:bg-[#0E63D8] text-white text-sm font-semibold shadow-xs cursor-pointer transition">
+              {slip ? "Replace slip" : "Choose slip"}
+              <input
+                type="file"
+                accept="image/*,.pdf,application/pdf"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  e.target.value = "";
+                  setSlip(file);
+                  setSlipError(file ? "" : "Acknowledgment slip is required");
+                }}
+                className="sr-only"
+              />
+            </label>
+            <p className="mt-2 text-sm text-slate-700 dark:text-slate-200 break-all font-medium">
+              {slip ? `Selected on this device: ${slip.name}` : "No file selected."}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">PDF or image. Required with the acknowledgment number.</p>
+          </div>
+          {slipError && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{slipError}</p>}
         </div>
 
-        {/* Buttons */}
-        <div className="flex gap-3 p-5 border-t dark:border-gray-700">
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 px-5 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/80">
           <button
+            type="button"
             onClick={onCancel}
-            className="flex-1 py-2.5 border rounded-lg"
+            className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
           >
             Cancel
           </button>
-
           <button
+            type="button"
             onClick={handleSubmit}
-            disabled={!refId.trim()}
-            className="flex-1 py-2.5 bg-blue-600 text-white rounded-lg disabled:opacity-50"
+            disabled={!refId.trim() || !slip || submitting}
+            className="w-full sm:w-auto justify-center px-4 py-2.5 rounded-xl bg-[#1677FF] hover:bg-[#0E63D8] text-white text-sm font-semibold inline-flex items-center gap-2 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
           >
-            Submit
-          </button>
-        </div>
-      </div>
-
-      {/* ================= MOBILE MODAL ================= */}
-      <div className="md:hidden z-[9999] absolute bottom-18 left-0 right-0 bg-white dark:bg-gray-800 rounded-t-3xl shadow-xl animate-slideUp">
-
-        {/* Drag Handle */}
-        <div className="flex justify-center pt-2">
-          <div className="w-12 h-1.5 rounded-full bg-gray-300 dark:bg-gray-600" />
-        </div>
-
-        {/* Title */}
-        <div className="flex items-center justify-between px-4 py-4 border-b border-gray-200 dark:border-gray-700">
-          <h3 className="text-lg font-semibold">{title}</h3>
-
-          {showCloseButton && (
-            <button
-              onClick={onCancel}
-              className="bg-gray-200 dark:bg-gray-700 rounded-full p-2"
-            >
-              <FiX className="w-5 h-5" />
-            </button>
-          )}
-        </div>
-
-        {/* Input */}
-        <div className="p-4">
-          <input
-            value={refId}
-            onChange={(e) => setRefId(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={placeholder}
-            autoFocus
-            className="w-full border border-gray-300 px-4 py-3 rounded-xl bg-transparent"
-          />
-        </div>
-
-        {/* Actions */}
-        <div className="p-4 border-t border-gray-200 dark:border-gray-700">
-          <button
-            onClick={handleSubmit}
-            disabled={!refId.trim()}
-            className="w-full py-3 rounded-xl bg-blue-600 text-white font-medium disabled:opacity-50"
-          >
-            Submit
+            {submitting ? "Submitting..." : "Submit acknowledgment number"}
+            <FiArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>

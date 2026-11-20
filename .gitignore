@@ -5,8 +5,10 @@ node_modules/
 dist/
 .next/
 out/
+build/
 
 # Logs
+*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -16,7 +18,19 @@ yarn-error.log*
 Thumbs.db
 
 # Env files
-.env*
+.env
+.env.*
+.env*.local
+!.env.example
+
+# Secrets and credentials
+*.pem
+*.key
+*.keystore
+*.jks
+*.p12
+*.pfx
+local.properties
 
 # VS Code settings
 .vscode/

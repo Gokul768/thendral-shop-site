@@ -8,7 +8,7 @@ import toast from "react-hot-toast";
 
 interface Props {
   request: ServiceRequest;
-  onStatusChange: (status: "pending" | "rejected", reason?: string) => void;
+  onStatusChange: (status: "active" | "pending" | "rejected", reason?: string) => Promise<boolean> | boolean;
 }
 
 export default function RequestActionFooter({
@@ -17,19 +17,19 @@ export default function RequestActionFooter({
 }: Props) {
   const [showReject, setShowReject] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
+  const [rejecting, setRejecting] = useState(false);
 
   if (request.status !== "upcoming") return null;
 
-  /* ACCEPT */
+  /* ACCEPT — parent calls the accept API. OTP is not required here. */
   const handleAccept = () => {
-    if (!canTransition(request.status, "pending")) return;
-
-    onStatusChange("pending");
-    toast.success("Request accepted");
+    if (!canTransition(request.status, "active")) return;
+    onStatusChange("active");
   };
 
 
-  const handleReject = () => {
+  const handleReject = async () => {
+    if (rejecting) return;
     if (!rejectReason.trim()) {
       toast.error("Please enter reject reason");
       return;
@@ -37,10 +37,16 @@ export default function RequestActionFooter({
 
     if (!canTransition(request.status, "rejected")) return;
 
-    onStatusChange("rejected", rejectReason);
-    setShowReject(false);
-    setRejectReason("");
-    toast.success("Request rejected");
+    setRejecting(true);
+    try {
+      const rejected = await onStatusChange("rejected", rejectReason.trim());
+      if (!rejected) return;
+      setShowReject(false);
+      setRejectReason("");
+      toast.success("Request rejected");
+    } finally {
+      setRejecting(false);
+    }
   };
 
   return (
@@ -74,9 +80,10 @@ export default function RequestActionFooter({
           <div className="flex gap-2">
             <button
               onClick={handleReject}
-              className="flex-1 bg-red-600 text-white py-2 rounded-lg"
+              disabled={rejecting}
+              className="flex-1 bg-red-600 text-white py-2 rounded-lg disabled:opacity-50"
             >
-              Confirm Reject
+              {rejecting ? "Rejecting..." : "Confirm Reject"}
             </button>
 
             <button

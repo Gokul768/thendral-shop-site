@@ -1,127 +1,226 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+
+import { useState, useEffect, useMemo, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Image from "next/image";
 import { useAuthStore } from "@/store/authStore";
-import { registerUserAndShop } from "@/lib/auth";
-import api, { validateReferralCode } from "@/lib/api";
+import { useShopStore } from "@/store/shopStore";
+import { registerUserAndShop, hasAcceptedTerms } from "@/lib/auth";
+import { hasOwnShop } from "@/lib/post-otp-navigation";
+import api, { getShopByUser } from "@/lib/api";
 import toast from "react-hot-toast";
-import { SidebarIcon } from "@/components/ui/SidebarIcon";
 import { ENDPOINTS } from "@/lib/endpoints";
 
-function debounce<T extends (...args: any[]) => void>(fn: T, delay: number) {
+function debounce<T extends (...args: string[]) => void>(fn: T, delay: number) {
   let timer: number;
   return (...args: Parameters<T>) => {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => fn(...args), delay);
   };
 }
-const generateSessionToken = () =>
-  crypto?.randomUUID?.() ??
-  `sess_${Math.random().toString(36).slice(2)}_${Date.now()}`;
 
-export default function RegisterPage() {
+function generateUUID(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+interface AutocompletePrediction {
+  description: string;
+  place_id?: string;
+  [key: string]: unknown;
+}
+
+function parseCoordinate(value: unknown): number | null {
+  let raw: unknown = value;
+  if (typeof raw === "function") {
+    try {
+      raw = (raw as () => unknown)();
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function readGeocodeLocation(payload: unknown): { lat: number; lng: number } | null {
+  const root = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+  if (!root) return null;
+  const inner =
+    root.data && typeof root.data === "object" && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+  const results = Array.isArray(inner.results)
+    ? inner.results
+    : Array.isArray(root.results)
+      ? root.results
+      : [];
+  const first = results[0] && typeof results[0] === "object" ? (results[0] as Record<string, unknown>) : null;
+  const geometry = first?.geometry && typeof first.geometry === "object" ? (first.geometry as Record<string, unknown>) : null;
+  const location = geometry?.location && typeof geometry.location === "object" ? (geometry.location as Record<string, unknown>) : null;
+  const lat = parseCoordinate(location?.lat);
+  const lng = parseCoordinate(location?.lng);
+  if (lat === null || lng === null) return null;
+  return { lat, lng };
+}
+
+function readPlacePredictions(payload: unknown): AutocompletePrediction[] {
+  const root = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+  if (!root) return [];
+  const inner =
+    root.data && typeof root.data === "object" && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root;
+  const list = Array.isArray(inner.predictions)
+    ? inner.predictions
+    : Array.isArray(root.predictions)
+      ? root.predictions
+      : [];
+  return list.filter((item): item is AutocompletePrediction => Boolean(item && typeof item === "object"));
+}
+
+function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user, accessToken } = useAuthStore();
   const mobileFromOtp = searchParams.get("mobile") || "";
-  const verifyId = searchParams.get("id") || "";
-  const [sessionToken] = useState(generateSessionToken);
+  const [sessionToken] = useState(generateUUID);
+  const hasCheckedProfileRef = useRef(false);
+
+  const activeMobile = user?.mobile_number || mobileFromOtp;
+
   const [form, setForm] = useState({
-    user_name: "",
-    user_email_id: "",
+    user_name: user?.name || "",
+    user_email_id: user?.email_id || "",
     shop_name: "",
     shop_address: "",
     shop_mobile_number: "",
-    referral_code: "",
   });
+
   const [shopLat, setShopLat] = useState<number | null>(null);
   const [shopLng, setShopLng] = useState<number | null>(null);
-  const [suggestions, setSuggestions] = useState<any[]>([]);
+  const [suggestions, setSuggestions] = useState<AutocompletePrediction[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
-  const [referralValid, setReferralValid] = useState<boolean | null>(null);
-  const [referralError, setReferralError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const verifiedAddressRef = useRef("");
 
+  // Wait for persisted auth before any redirect. Do not depend on `user` —
+  // checkUserProfile writes the store and would retrigger this effect.
   useEffect(() => {
-    if (!mobileFromOtp) {
-      toast.error("Access denied. Please login first.");
-      router.replace("/login");
-    }
-  }, [mobileFromOtp, router]);
+    let cancelled = false;
 
-  const validateReferral = useCallback(
-    debounce(async (code: string) => {
-      if (!code.trim()) {
-        setReferralValid(null);
-        setReferralError("");
+    const waitForAuthHydration = () =>
+      new Promise<void>((resolve) => {
+        if (useAuthStore.persist.hasHydrated()) {
+          resolve();
+          return;
+        }
+        const unsub = useAuthStore.persist.onFinishHydration(() => {
+          unsub();
+          resolve();
+        });
+      });
+
+    const runGuard = async () => {
+      await waitForAuthHydration();
+      if (cancelled) return;
+      setIsHydrated(true);
+
+      const session = useAuthStore.getState();
+      if (!session.accessToken || !session.user?.id) {
+        toast.error("Access denied. Please login first.");
+        router.replace("/login");
         return;
       }
-      try {
-        const data = await validateReferralCode(code);
-        if (data.valid) {
-          setReferralValid(true);
-          setReferralError("");
-          toast.success("Referral code applied!");
-        } else {
-          setReferralValid(false);
-          setReferralError(data.message || "Invalid referral code");
-        }
-      } catch {
-        setReferralValid(false);
-        setReferralError("Failed to validate referral code");
+
+      if (!hasAcceptedTerms(session.user.id)) {
+        router.replace("/terms");
+        return;
       }
-    }, 600),
-    []
-  );
-  useEffect(() => {
-    if (form.referral_code) {
-      validateReferral(form.referral_code);
-    } else {
-      setReferralValid(null);
-      setReferralError("");
-    }
-  }, [form.referral_code, validateReferral]);
+
+      if (hasCheckedProfileRef.current) return;
+      hasCheckedProfileRef.current = true;
+
+      let shop = useShopStore.getState().shop;
+      if (!hasOwnShop(shop, session.user.id)) {
+        try {
+          shop = await getShopByUser(session.user.id);
+          if (shop) {
+            useShopStore.getState().setShop(shop);
+          }
+        } catch {
+          shop = null;
+        }
+      }
+      if (cancelled) return;
+      // Allow Dashboard navigation only when the logged-in user has a valid registered shop.
+      if (hasOwnShop(shop, session.user.id)) {
+        router.replace("/dashboard");
+      }
+    };
+
+    void runGuard();
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
   /* ───────────────────── Input Handlers ───────────────────── */
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
   ) => {
     const { name, value } = e.target;
-    setForm(prev => ({ ...prev, [name]: value }));
+    setForm((prev) => ({ ...prev, [name]: value }));
   };
 
   /* ───────────────────── Address Autocomplete (DEBOUNCED) ───────────────────── */
-  const fetchAutocomplete = useCallback(
-    debounce(async (query: string) => {
-      if (query.length < 10) {
-        setSuggestions([]);
-        setShowSuggestions(false);
-        return;
-      }
-      try {
-        const { data } = await api.get(ENDPOINTS.MAPS.PLACE, {
-          params: {
-            id: verifyId,
-            query,
-            session_token: sessionToken,
-          },
-        });
-        const preds = data?.predictions || [];
-        setSuggestions(preds);
-        setShowSuggestions(preds.length > 0);
-      } catch (err) {
-        console.error("Autocomplete error:", err);
-        setSuggestions([]);
-        setShowSuggestions(false);
-      }
-    }, 500),
-    [verifyId, sessionToken]
+  const fetchAutocomplete = useMemo(
+    () =>
+      debounce(async (query: string) => {
+        const mapsUserId = useAuthStore.getState().user?.id;
+        if (query.length < 10 || !mapsUserId) {
+          setSuggestions([]);
+          setShowSuggestions(false);
+          return;
+        }
+        try {
+          const { data } = await api.get(ENDPOINTS.MAPS.PLACE, {
+            params: {
+              id: mapsUserId,
+              query,
+              session_token: sessionToken,
+            },
+          });
+          const preds = readPlacePredictions(data);
+          setSuggestions(preds);
+          setShowSuggestions(preds.length > 0);
+        } catch (err) {
+          console.error("Autocomplete error:", err);
+          setSuggestions([]);
+          setShowSuggestions(false);
+        }
+      }, 400),
+    [sessionToken]
   );
-
 
   const handleAddressChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
-    setForm(prev => ({ ...prev, shop_address: value }));
-    setShopLat(null);
-    setShopLng(null);
+    setForm((prev) => ({ ...prev, shop_address: value }));
+    if (value.trim() !== verifiedAddressRef.current.trim()) {
+      setShopLat(null);
+      setShopLng(null);
+    }
     if (value.trim().length < 10) {
       setSuggestions([]);
       setShowSuggestions(false);
@@ -131,312 +230,350 @@ export default function RegisterPage() {
   };
 
   /* ───────────────────── Select Suggestion ───────────────────── */
-  const selectSuggestion = async (item: any) => {
+  const selectSuggestion = async (item: AutocompletePrediction) => {
+    const mapsUserId = useAuthStore.getState().user?.id;
+    if (!mapsUserId) {
+      toast.error("Session expired. Please login again.");
+      return;
+    }
+
     const businessName = form.shop_name.trim();
     const baseAddress = item.description;
     const finalAddress = businessName
       ? `${businessName}, ${baseAddress}`
       : baseAddress;
-    setForm(prev => ({ ...prev, shop_address: finalAddress }));
+    setForm((prev) => ({ ...prev, shop_address: finalAddress }));
     setShowSuggestions(false);
     setSuggestions([]);
     try {
       const { data } = await api.get(ENDPOINTS.MAPS.GEOCODE, {
         params: {
-          id: verifyId,
+          id: mapsUserId,
           address: baseAddress,
         },
       });
-      const result = data?.results?.[0];
-      const location = result?.geometry?.location;
-      if (
-        typeof location?.lat === "number" &&
-        typeof location?.lng === "number"
-      ) {
+      const location = readGeocodeLocation(data);
+      if (location) {
         setShopLat(location.lat);
         setShopLng(location.lng);
+        verifiedAddressRef.current = finalAddress;
         toast.success("Valid shop address selected");
       } else {
+        setShopLat(null);
+        setShopLng(null);
+        verifiedAddressRef.current = "";
         toast.error("Coordinates not found for this address");
       }
     } catch (err) {
       console.error("Geocode error:", err);
+      setShopLat(null);
+      setShopLng(null);
+      verifiedAddressRef.current = "";
       toast.error("Failed to validate location");
     }
   };
 
   const isFormValid = () =>
-    form.user_name.trim() &&
-    form.user_email_id.includes("@") &&
-    form.shop_name.trim() &&
-    form.shop_address.trim() &&
-    shopLat !== null &&
-    shopLng !== null &&
-    referralValid !== false;
+    Boolean(
+      form.user_name.trim() &&
+      form.user_email_id.includes("@") &&
+      form.shop_name.trim() &&
+      form.shop_address.trim().length >= 10 &&
+      shopLat !== null &&
+      shopLng !== null &&
+      Number.isFinite(shopLat) &&
+      Number.isFinite(shopLng)
+    );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isFormValid()) {
-      toast.error("Select a valid shop address from suggestions");
+      toast.error("Please fill in all mandatory fields correctly");
       return;
     }
+
+    if (isLoading) return;
     setIsLoading(true);
+
+    let lat = shopLat !== null ? Number(shopLat) : null;
+    let lng = shopLng !== null ? Number(shopLng) : null;
+    const mapsUserId = useAuthStore.getState().user?.id;
+
+    if ((lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) && mapsUserId) {
+      if (form.shop_address.trim().length < 10) {
+        toast.error("Please enter a detailed shop address (at least 10 characters)");
+        setIsLoading(false);
+        return;
+      }
+
+      try {
+        const { data } = await api.get(ENDPOINTS.MAPS.GEOCODE, {
+          params: {
+            id: mapsUserId,
+            address: form.shop_address.trim(),
+          },
+        });
+        const location = readGeocodeLocation(data);
+        if (location) {
+          lat = location.lat;
+          lng = location.lng;
+          setShopLat(lat);
+          setShopLng(lng);
+          verifiedAddressRef.current = form.shop_address.trim();
+        } else {
+          toast.error("Could not find coordinates for this address. Please select from the suggestions.");
+          setIsLoading(false);
+          return;
+        }
+      } catch {
+        toast.error("Failed to validate address location. Please select from the suggestions.");
+        setIsLoading(false);
+        return;
+      }
+    }
+
+    if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      toast.error("Could not find coordinates for this address. Please select from the suggestions.");
+      setIsLoading(false);
+      return;
+    }
+
     try {
       const payload = {
         user_name: form.user_name.trim(),
-        user_mobile_number: mobileFromOtp,
+        user_mobile_number: activeMobile,
         user_email_id: form.user_email_id.trim(),
         shop_name: form.shop_name.trim(),
-        shop_mobile_number: mobileFromOtp,
+        shop_mobile_number: form.shop_mobile_number.trim() || activeMobile,
         shop_address: form.shop_address.trim(),
-        shop_latitude: shopLat!,
-        shop_longitude: shopLng!,
-        referral_code: form.referral_code.trim() || undefined,
+        shop_latitude: lat,
+        shop_longitude: lng,
       };
-      const res = await registerUserAndShop(payload);
 
-      const data = res.data ?? res;
+      const result = await registerUserAndShop(payload);
+      const verifiedShop = result?.shop || useShopStore.getState().shop;
+      const ownerId = mapsUserId || activeMobile;
 
-      const accessToken =
-        data.access_token || data.token;
-
-      const refreshToken =
-        data.refresh_token || data.refreshToken || null;
-
-      const user = data.user;
-
-      if (!accessToken || !user) {
-        throw new Error("Invalid authentication response");
+      if (!hasOwnShop(verifiedShop, mapsUserId)) {
+        throw new Error("Shop registration could not be confirmed. Please try again.");
       }
 
-      useAuthStore
-        .getState()
-        .setAuth(user, accessToken, refreshToken);
-
-      toast.success("Registration successful");
+      toast.success("Profile saved successfully!");
       router.replace("/dashboard");
-
-    } catch (err: any) {
-      toast.error(err.message || "Registration failed");
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : (err as { message?: string })?.message || "Registration failed. Please check the details.";
+      toast.error(message);
     } finally {
       setIsLoading(false);
     }
   };
-  return (
-    <div className="min-h-screen bg-white dark:bg-gray-900">
-      <div className="md:hidden sticky top-0 z-10 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3 sm:px-6">
-        <div className="flex items-center justify-center">
-          <SidebarIcon
-            alt="Thendral Booking"
-            width={140}
-            height={40}
-            className="h-10 w-auto"
-            src="/assets/images/img_logo_splash.png"
-          />
-        </div>
+
+  if (!isHydrated || !accessToken || !user || !hasAcceptedTerms(user.id)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-slate-950">
+        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#1677FF]" />
       </div>
-      <div className="lg:flex lg:items-center lg:justify-center lg:min-h-[calc(100vh-64px)] lg:py-8">
-        <div className="w-full lg:max-w-4xl xl:max-w-5xl">
-          {/* Desktop Header */}
-          <div className="hidden lg:block text-center mb-8">
-            <SidebarIcon
-              alt="Thendral Booking"
-              width={180}
-              height={60}
-              className="h-16 mx-auto mb-4"
-              src="/assets/images/img_logo_splash.png"
+    );
+  }
+
+  return (
+    <main className="min-h-[100dvh] w-full bg-white text-slate-900 flex flex-col justify-start sm:justify-center items-center px-4 py-4 sm:py-10 sm:px-6 lg:px-8 pt-safe pb-safe px-safe overflow-y-auto safe-area-screen">
+      <div className="w-full max-w-md lg:max-w-lg my-auto flex flex-col items-center">
+        {/* Desktop/Tablet Header Branding */}
+        <div className="w-full mb-3 sm:mb-4 hidden sm:flex items-center justify-center gap-3">
+          <div className="relative w-8 h-8">
+            <Image
+              src="/assets/images/img_logo.png"
+              alt="Thendral Booking Logo"
+              fill
+              className="object-contain"
             />
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">
-              Complete Your Registration
+          </div>
+          <span className="text-xl font-extrabold text-[#1677FF] tracking-tight">
+            Thendral Booking
+          </span>
+        </div>
+
+        {/* Main Form Container */}
+        <div className="w-full bg-white sm:rounded-2xl sm:shadow-sm sm:border sm:border-slate-100 p-4 sm:p-8">
+          {/* Figma Heading & Subtitle */}
+          <div className="mb-5 sm:mb-6">
+            <h1 className="text-xl xs:text-2xl sm:text-[28px] font-bold text-slate-900 tracking-tight leading-snug">
+              To Continue
             </h1>
-            <p className="text-gray-500 dark:text-gray-400">
-              Fill in your details to complete registration
+            <p className="text-xs sm:text-base text-slate-400 font-normal mt-1">
+              Please enter the Mandatory fields
             </p>
           </div>
-          <div className="p-4 sm:p-6 lg:p-8 lg:bg-white lg:dark:bg-gray-800 lg:rounded-xl lg:shadow-lg lg:border lg:border-gray-200 lg:dark:border-gray-700">
-            <form onSubmit={handleSubmit} className="space-y-6 lg:space-y-8">
-              <div className="lg:grid lg:grid-cols-2 lg:gap-8">
-                {/* Left Column - Personal Information */}
-                <div className="space-y-6">
-                  <div>
-                    <h2 className="text-lg sm:text-xl font-semibold text-gray-800 dark:text-gray-200 mb-4 pb-2 border-b border-gray-100 dark:border-gray-700">
-                      Personal Information
-                    </h2>
-                    <div className="space-y-4">
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Full Name *
-                        </label>
-                        <input
-                          name="user_name"
-                          value={form.user_name}
-                          onChange={handleChange}
-                          placeholder="Enter your full name"
-                          required
-                          className="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-transparent text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent transition text-sm sm:text-base"
-                          disabled={isLoading}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Email Address *
-                        </label>
-                        <input
-                          name="user_email_id"
-                          type="email"
-                          value={form.user_email_id}
-                          onChange={handleChange}
-                          placeholder="Enter your email"
-                          required
-                          className="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-transparent text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent transition text-sm sm:text-base"
-                          disabled={isLoading}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Registered Mobile
-                        </label>
-                        <div className="relative">
-                          <div className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400 text-sm sm:text-base">
-                            +91
-                          </div>
-                          <input
-                            value={mobileFromOtp}
-                            disabled
-                            className="w-full pl-14 pr-4 py-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-gray-300 cursor-not-allowed text-sm sm:text-base"
-                          />
-                        </div>
-                        <p className="mt-1 text-xs sm:text-sm text-gray-500 dark:text-gray-400">
-                          This is your login mobile number
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                {/* Right Column - Shop Information */}
-                <div className="space-y-6 mt-6 lg:mt-0">
-                  <div>
-                    <h2 className="text-lg sm:text-xl font-semibold text-gray-800 dark:text-gray-200 mb-4 pb-2 border-b border-gray-100 dark:border-gray-700">
-                      Shop Information
-                    </h2>
-                    <div className="space-y-4">
-                      {/* Shop Name */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Shop Name *
-                        </label>
-                        <input
-                          name="shop_name"
-                          value={form.shop_name}
-                          onChange={handleChange}
-                          placeholder="Enter shop/business name"
-                          required
-                          className="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-transparent text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-500 transition text-sm sm:text-base"
-                          disabled={isLoading}
-                        />
-                      </div>
-                      {/* Shop Address - now with validation via suggestions */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Shop Address * (select from suggestions)
-                        </label>
-                        <div className="relative">
-                          <textarea
-                            name="shop_address"
-                            value={form.shop_address}
-                            onChange={handleAddressChange}
-                            placeholder="Start typing your shop address..."
-                            required
-                            className="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-transparent text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-500 resize-none min-h-[120px] text-sm sm:text-base"
-                            disabled={isLoading}
-                            rows={4}
-                          />
-                          {showSuggestions && suggestions.length > 0 && (
-                            <ul className="absolute z-10 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-lg max-h-60 overflow-auto">
-                              {suggestions.map((item, index) => (
-                                <li
-                                  key={index}
-                                  className="px-4 py-3 hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer text-sm"
-                                  onClick={() => selectSuggestion(item)}
-                                >
-                                  <div className="font-medium">
-                                    {form.shop_name || "Shop"}
-                                  </div>
-                                  <div className="text-xs text-gray-500">
-                                    {item.description}
-                                  </div>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                          You must select a valid address from the suggestions (Google Maps verified)
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              {/* Validation status - shows if valid address selected */}
-              <div className="p-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg">
-                <div className="text-sm space-y-2">
-                  {/* existing checks */}
-                  <div className="flex items-center">
-                    <div
-                      className={`w-2 h-2 rounded-full mr-2 ${shopLat !== null && shopLng !== null ? "bg-green-500" : "bg-gray-300"
-                        }`}
-                    ></div>
-                    <span
-                      className={
-                        shopLat !== null && shopLng !== null
-                          ? "text-gray-700 dark:text-gray-300"
-                          : "text-gray-400"
-                      }
-                    >
-                      Valid shop address selected from map {shopLat !== null ? "✓" : ""}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <div className="pt-2 lg:pt-4">
-                <button
-                  type="submit"
-                  disabled={isLoading || !isFormValid()}
-                  className={`w-full flex items-center justify-center gap-2 px-4 py-3 sm:py-4 rounded-lg text-sm sm:text-base font-medium transition-all
-                ${!isLoading && isFormValid()
-                      ? "bg-green-600 text-white hover:bg-green-700 dark:bg-green-500 dark:hover:bg-green-400 shadow-md hover:shadow-lg transform hover:-translate-y-0.5 active:translate-y-0"
-                      : "bg-gray-200 dark:bg-gray-800 text-gray-400 dark:text-gray-500 cursor-not-allowed"
-                    }`}
-                >
-                  {isLoading ? (
-                    <>
-                      <svg className="animate-spin h-5 w-5 sm:h-6 sm:w-6" viewBox="0 0 24 24" fill="none">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path
-                          className="opacity-75"
-                          fill="currentColor"
-                          d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                        />
-                      </svg>
-                      <span>Registering...</span>
-                    </>
-                  ) : (
-                    <>
-                      <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
-                      </svg>
-                      <span>Complete Registration</span>
-                    </>
-                  )}
-                </button>
-                <p className="mt-3 text-center text-xs sm:text-sm text-gray-500 dark:text-gray-400">
-                  All fields marked with * are required • Shop address must be selected from suggestions
-                </p>
-              </div>
-            </form>
+
+        <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-5">
+          {/* 1. User Name */}
+          <div>
+            <label className="block text-[15px] font-medium text-slate-500 mb-1.5">
+              User Name
+            </label>
+            <input
+              type="text"
+              name="user_name"
+              value={form.user_name}
+              onChange={handleChange}
+              placeholder=""
+              required
+              disabled={isLoading}
+              className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:border-[#1677FF] focus:ring-1 focus:ring-[#1677FF] outline-none text-slate-900 bg-white transition text-base"
+            />
           </div>
-        </div>
+
+          {/* 2. Email ID */}
+          <div>
+            <label className="block text-[15px] font-medium text-slate-500 mb-1.5">
+              Email ID
+            </label>
+            <input
+              type="email"
+              name="user_email_id"
+              value={form.user_email_id}
+              onChange={handleChange}
+              placeholder=""
+              required
+              disabled={isLoading}
+              className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:border-[#1677FF] focus:ring-1 focus:ring-[#1677FF] outline-none text-slate-900 bg-white transition text-base"
+            />
+          </div>
+
+          {/* 3. Shop Name */}
+          <div>
+            <label className="block text-[15px] font-medium text-slate-500 mb-1.5">
+              Shop Name
+            </label>
+            <input
+              type="text"
+              name="shop_name"
+              value={form.shop_name}
+              onChange={handleChange}
+              placeholder=""
+              required
+              disabled={isLoading}
+              className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:border-[#1677FF] focus:ring-1 focus:ring-[#1677FF] outline-none text-slate-900 bg-white transition text-base"
+            />
+          </div>
+
+          {/* 4. Shop Address with GPS Crosshair Icon */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[15px] font-medium text-slate-500">
+                Shop Address
+              </label>
+              <div className="flex items-center gap-1 text-[#1677FF]">
+                <Image
+                  src="/assets/icons/ic_gps.svg"
+                  alt="GPS"
+                  width={20}
+                  height={20}
+                  className="w-5 h-5"
+                />
+              </div>
+            </div>
+
+            <div className="relative">
+              <textarea
+                name="shop_address"
+                value={form.shop_address}
+                onChange={handleAddressChange}
+                placeholder=""
+                required
+                rows={4}
+                disabled={isLoading}
+                className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:border-[#1677FF] focus:ring-1 focus:ring-[#1677FF] outline-none text-slate-900 bg-white transition text-base resize-none min-h-[110px]"
+              />
+
+              {/* Verified Geocode Status Indicator */}
+              {shopLat !== null && shopLng !== null && (
+                <div className="mt-1 flex items-center gap-1.5 text-xs text-green-600 font-medium">
+                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 20 20">
+                    <path
+                      fillRule="evenodd"
+                      d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                  <span>Address verified on map</span>
+                </div>
+              )}
+
+              {/* Google Maps Predictions Dropdown */}
+              {showSuggestions && suggestions.length > 0 && (
+                <ul className="absolute z-20 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-56 overflow-auto divide-y divide-slate-100">
+                  {suggestions.map((item, index) => (
+                    <li
+                      key={index}
+                      className="px-4 py-3 hover:bg-slate-50 cursor-pointer text-sm text-slate-800 transition"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        void selectSuggestion(item);
+                      }}
+                    >
+                      <div className="font-semibold text-slate-900">
+                        {form.shop_name || "Shop Location"}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {item.description}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* 5. Full-Width Primary Blue Submit Button */}
+          <div className="pt-2 sm:pt-4">
+            <button
+              type="submit"
+              disabled={isLoading || !isFormValid()}
+              className={`w-full py-4 rounded-full font-medium text-base transition-all flex items-center justify-center cursor-pointer shadow-sm ${
+                !isLoading && isFormValid()
+                  ? "bg-[#1677FF] hover:bg-blue-600 active:scale-[0.99] text-white hover:shadow-md"
+                  : "bg-[#1677FF]/60 text-white cursor-not-allowed"
+              }`}
+            >
+              {isLoading ? (
+                <div className="flex items-center gap-2">
+                  <svg className="animate-spin h-5 w-5 text-white" viewBox="0 0 24 24" fill="none">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path
+                      className="opacity-75"
+                      fill="currentColor"
+                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                    />
+                  </svg>
+                  <span>Submitting...</span>
+                </div>
+              ) : (
+                <span>Submit</span>
+              )}
+            </button>
+          </div>
+        </form>
       </div>
-    </div>
+      </div>
+    </main>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-white">
+          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#1677FF]" />
+        </div>
+      }
+    >
+      <RegisterForm />
+    </Suspense>
   );
 }

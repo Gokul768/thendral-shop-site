@@ -31,3 +31,9 @@ export interface NewsResponse {
     };
   };
 }
+
+export interface NewsDetailResponse {
+  success: boolean;
+  message: string;
+  data: NewsItem;
+}

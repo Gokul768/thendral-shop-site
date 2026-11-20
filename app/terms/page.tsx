@@ -1,163 +1,294 @@
+"use client";
+
+import { useState, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
+import { useAuthStore } from "@/store/authStore";
+import { useShopStore } from "@/store/shopStore";
+import { setTermsAccepted, hasAcceptedTerms } from "@/lib/auth";
+import { getShopByUser, performServerLogout } from "@/lib/api";
+import { hasOwnShop } from "@/lib/post-otp-navigation";
+import toast from "react-hot-toast";
+import { FiInfo, FiMail, FiCheck } from "react-icons/fi";
+
 export default function TermsPage() {
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-900 dark:to-gray-950 transition-colors">
+  const router = useRouter();
+  const { user, accessToken } = useAuthStore();
+  const [isAgreed, setIsAgreed] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const hasCheckedTermsRef = useRef(false);
 
-      {/* Header */}
-      <section className="bg-gradient-to-r from-indigo-600 to-purple-600 dark:from-gray-800 dark:to-gray-900 text-white py-16">
-        <div className="max-w-4xl mx-auto px-4 text-center">
-          <h1 className="text-4xl md:text-5xl font-bold mb-4">
-            Terms and Conditions
-          </h1>
-          <p className="text-xl text-indigo-100 dark:text-gray-300 mb-6">
-            Please read these terms and conditions carefully before using our platform.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center text-sm text-indigo-200">
-            <div>Platform: Thendral Booking</div>
-            <div>Last Updated: 09-07-2025</div>
-          </div>
-        </div>
-      </section>
+  const checkShopAndNavigate = async () => {
+    if (!user?.id) return;
+    let shop = useShopStore.getState().shop;
+    if (!hasOwnShop(shop, user.id)) {
+      try {
+        shop = await getShopByUser(user.id);
+        if (shop) {
+          useShopStore.getState().setShop(shop);
+        }
+      } catch {
+        shop = null;
+      }
+    }
+    // Navigate to Dashboard only when a valid shop belonging to the logged-in user exists.
+    // Otherwise continue to Registration.
+    if (hasOwnShop(shop, user.id)) {
+      router.replace("/dashboard");
+    } else {
+      router.replace("/register");
+    }
+  };
 
-      {/* Content */}
-      <section className="bg-white dark:bg-gray-900 py-12">
-        <div className="max-w-4xl mx-auto px-4">
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg p-8 border border-gray-200 dark:border-gray-700">
+  useEffect(() => {
+    setIsHydrated(true);
+  }, []);
 
-            <Section title="Introduction">
-              <p>
-                Welcome to Thendral Booking. These Terms and Conditions govern your
-                use of our platform and services. By accessing or using our platform,
-                you agree to be bound by these terms.
-              </p>
-              <p className="mt-3">
-                Thendral Booking acts only as a facilitator connecting customers
-                with relevant service providers.
-              </p>
-            </Section>
+  useEffect(() => {
+    if (!isHydrated) return;
 
-            <Section title="Role of the Platform">
-              <p>
-                The Platform acts only as a facilitator and does not verify,
-                endorse, or guarantee the quality or completion of services.
-              </p>
-            </Section>
+    if (!accessToken || !user?.id) {
+      router.replace("/login");
+      return;
+    }
 
-            <AlertSection title="No Guarantee or Warranty" type="error">
-              The Platform does not provide any warranty or assurance on the
-              services rendered by service providers.
-            </AlertSection>
+    if (hasCheckedTermsRef.current) return;
+    hasCheckedTermsRef.current = true;
 
-            <AlertSection title="No Document Handling or Verification" type="warning">
-              The Platform does not verify the authenticity or completeness of
-              documents submitted by customers.
-            </AlertSection>
+    // If terms/disclaimer has already been accepted by this user, check shop status
+    if (hasAcceptedTerms(user.id)) {
+      void checkShopAndNavigate();
+    }
+  }, [isHydrated, accessToken, user?.id, router]);
 
-            <Section title="Payments and Charges">
-              <p>
-                A non-refundable service fee of ₹10 (inclusive of GST) is charged
-                per successful booking.
-              </p>
-              <div className="mt-3 p-3 bg-blue-50 dark:bg-blue-900 border-l-4 border-blue-400 rounded">
-                Government fees are collected on behalf of authorities and are not
-                income of the Platform.
-              </div>
-            </Section>
+  const handleContinue = async () => {
+    if (!isAgreed || isSubmitting) return;
 
-            <AlertSection title="Limitation of Liability" type="error">
-              The Platform shall not be liable for delays, errors, or service
-              rejections caused by service providers or document inaccuracies.
-            </AlertSection>
+    if (!accessToken || !user?.id) {
+      router.replace("/login");
+      return;
+    }
 
-            <Section title="Independent Service Providers">
-              <p>
-                All service providers are independent entities. The Platform does
-                not act as an agent or representative.
-              </p>
-            </Section>
+    setIsSubmitting(true);
+    setTermsAccepted(user.id);
+    toast.success("Disclaimer accepted");
 
-            <AlertSection title="Dispute Resolution" type="info">
-              Disputes shall be resolved directly between the customer and the
-              service provider.
-            </AlertSection>
+    try {
+      await checkShopAndNavigate();
+    } catch {
+      router.replace("/register");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
-            <Section title="Data Privacy">
-              <p>
-                Only necessary data is collected for service facilitation. No
-                sensitive personal data is retained beyond operational needs.
-              </p>
-            </Section>
+  const handleDecline = async () => {
+    toast.error("You must accept the terms to proceed");
+    await performServerLogout({ redirectTo: "/login" });
+  };
 
-            <AlertSection title="Modification of Services" type="warning">
-              The Platform reserves the right to modify or discontinue services
-              without prior notice.
-            </AlertSection>
-
-            <Section title="Governing Law">
-              <p>
-                These Terms are governed by the laws of India. Jurisdiction lies
-                exclusively with courts in Coimbatore, Tamil Nadu.
-              </p>
-            </Section>
-
-            <Section title="Contact Information">
-              <p>Email: support@thendralbooking.com</p>
-              <p>Phone: +91 9361270767</p>
-              <p>
-                Address: 79/83, Ground Floor, Cheran Towers, Govt Arts College Road,
-                Gopalapuram, Coimbatore – 641018
-              </p>
-            </Section>
-
-          </div>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-
-function Section({
-  title,
-  children,
-}: {
-  title: string
-  children: React.ReactNode
-}) {
-  return (
-    <section className="mb-10">
-      <h2 className="text-xl font-bold mb-3 text-gray-900 dark:text-gray-100">
-        {title}
-      </h2>
-      <div className="text-gray-700 dark:text-gray-300 space-y-2">
-        {children}
+  if (!isHydrated || !accessToken || !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-slate-950">
+        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#1677FF]" />
       </div>
-    </section>
-  )
-}
-
-function AlertSection({
-  title,
-  type,
-  children,
-}: {
-  title: string
-  type: "error" | "warning" | "info"
-  children: React.ReactNode
-}) {
-  const styles = {
-    error: "bg-red-50 dark:bg-red-900 border-red-400",
-    warning: "bg-yellow-50 dark:bg-yellow-900 border-yellow-400",
-    info: "bg-blue-50 dark:bg-blue-900 border-blue-400",
+    );
   }
 
   return (
-    <section className="mb-10">
-      <h2 className="text-xl font-bold mb-3 text-gray-900 dark:text-gray-100">
-        {title}
-      </h2>
-      <div className={`p-4 border-l-4 rounded ${styles[type]}`}>
-        <p className="text-gray-700 dark:text-gray-300">{children}</p>
-      </div>
-    </section>
-  )
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 py-6 sm:py-12 px-4 sm:px-6 flex flex-col items-center justify-between safe-area-screen">
+      <main className="w-full max-w-2xl sm:max-w-3xl flex flex-col">
+        {/* Top Header Bar */}
+        <header className="flex items-center justify-between pb-6 sm:pb-8 pt-safe">
+          <div className="flex items-center gap-3">
+            {/* Blue Icon container with Bank / Institution emblem */}
+            <div className="w-9 h-9 rounded-lg bg-[#1677FF] flex items-center justify-center text-white shadow-xs shrink-0">
+              <svg
+                className="w-5 h-5 fill-current"
+                viewBox="0 0 24 24"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path d="M12 2L2 7v2h20V7L12 2zm-8 7v10h3V9H4zm5 0v10h3V9H9zm5 0v10h3V9h-3zm5 0v10h3V9h-3zM2 20v2h20v-2H2z" />
+              </svg>
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white leading-tight">
+                Thendral Booking
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Terms of Use &amp; Disclaimer
+              </p>
+            </div>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-normal">
+            Updated Jan 2025
+          </span>
+        </header>
+
+        {/* Heading & Subheading */}
+        <section className="mb-6 sm:mb-7">
+          <h1 className="text-2xl sm:text-[28px] font-bold text-slate-900 dark:text-white tracking-tight">
+            Terms of Use &amp; Disclaimer
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
+            Please read and understand these terms carefully before utilizing our service center mediation platform.
+          </p>
+        </section>
+
+        {/* Callout Box: Government Non-Affiliation */}
+        <div className="mb-6 bg-[#EEF5FF] dark:bg-blue-950/40 border-l-4 border-[#1677FF] rounded-r-xl rounded-l-xs p-4 sm:p-5 flex items-start gap-3">
+          <FiInfo className="w-5 h-5 text-[#1677FF] shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="text-xs sm:text-sm font-bold text-[#1677FF] dark:text-blue-400 leading-snug">
+              Important: Thendral Booking is not affiliated with or representing any government entity.
+            </p>
+            <p className="text-xs sm:text-[13px] text-[#2563EB] dark:text-blue-300 leading-relaxed">
+              This app serves only as a mediator between users and nearby registered service centers (e.g., e-Sevai
+              centers). We do not provide or process government services directly, nor do we link to or store any
+              government portals or databases.
+            </p>
+          </div>
+        </div>
+
+        {/* Main Content Card: Grouped Clauses with Dividers */}
+        <div className="bg-white dark:bg-slate-900 rounded-xl sm:rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(0,0,0,0.03)] overflow-hidden divide-y divide-slate-100 dark:divide-slate-800 mb-6">
+          {/* 1. Purpose and Use */}
+          <div className="p-5 sm:p-6 space-y-1.5">
+            <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white">
+              1. Purpose and Use
+            </h2>
+            <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              Thendral Booking helps users locate and connect with nearby service centers to access commonly needed
+              services and schemes. We assist by streamlining the discovery and request process—but the actual service
+              delivery is handled by the respective service centers.
+            </p>
+          </div>
+
+          {/* 2. Data Collection and Privacy */}
+          <div className="p-5 sm:p-6 space-y-1.5">
+            <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white">
+              2. Data Collection and Privacy
+            </h2>
+            <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              We collect only minimal user information necessary to offer relevant updates and service center
+              notifications. No user data is shared, sold, or misused for any unauthorized purposes.
+            </p>
+          </div>
+
+          {/* 3. Liability */}
+          <div className="p-5 sm:p-6 space-y-1.5">
+            <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white">
+              3. Liability
+            </h2>
+            <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              Thendral Booking does not process government applications or handle payments for any official services. We
+              are not responsible for any issues such as delays, inaccuracies, or failed transactions occurring at
+              third-party service centers.
+            </p>
+          </div>
+
+          {/* 4. Ownership and Rights */}
+          <div className="p-5 sm:p-6 space-y-1.5">
+            <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white">
+              4. Ownership and Rights
+            </h2>
+            <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              We do not claim ownership over any government-related services or documents. All services accessed are
+              owned and operated by their respective authorities or authorized centers.
+            </p>
+          </div>
+
+          {/* 5. Clarification on Links */}
+          <div className="p-5 sm:p-6 space-y-1.5">
+            <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white">
+              5. Clarification on Links
+            </h2>
+            <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              Thendral Booking does not embed or use government website links within the app. We only redirect users to
+              nearby service providers (like e-Sevai centers) based on their location or request.
+            </p>
+          </div>
+
+          {/* 6. Feedback and Suggestions */}
+          <div className="p-5 sm:p-6 space-y-2">
+            <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white">
+              6. Feedback and Suggestions
+            </h2>
+            <p className="text-xs sm:text-[13.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              For corrections or concerns related to service center information, please contact:
+            </p>
+            <div className="pt-0.5">
+              <a
+                href="mailto:support@thendralbooking.com"
+                className="inline-flex items-center gap-2 text-xs sm:text-sm text-[#1677FF] hover:underline font-medium"
+              >
+                <FiMail className="w-4 h-4 text-[#1677FF]" />
+                <span>support@thendralbooking.com</span>
+              </a>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Acknowledgement & Action Card */}
+        <div className="bg-white dark:bg-slate-900 rounded-xl sm:rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(0,0,0,0.03)] p-5 sm:p-6 space-y-4 mb-8">
+          <label
+            htmlFor="terms-agree-checkbox"
+            className="flex items-center gap-3 cursor-pointer select-none group"
+          >
+            <div className="relative flex items-center justify-center shrink-0">
+              <input
+                type="checkbox"
+                id="terms-agree-checkbox"
+                checked={isAgreed}
+                onChange={(e) => setIsAgreed(e.target.checked)}
+                className="sr-only peer"
+              />
+              <div
+                className={`w-4 h-4 rounded-[4px] border transition-colors flex items-center justify-center ${
+                  isAgreed
+                    ? "bg-[#1677FF] border-[#1677FF] text-white"
+                    : "bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 group-hover:border-slate-400"
+                }`}
+              >
+                {isAgreed && <FiCheck className="w-3 h-3 stroke-[3]" />}
+              </div>
+            </div>
+            <span className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 font-medium">
+              I have read and understood the disclaimer
+            </span>
+          </label>
+
+          <div className="flex items-center gap-3 pt-0.5">
+            <button
+              type="button"
+              id="btn-continue-dashboard"
+              onClick={handleContinue}
+              disabled={!isAgreed || isSubmitting}
+              className={`px-5 py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-all flex items-center justify-center ${
+                isAgreed && !isSubmitting
+                  ? "bg-[#1677FF] hover:bg-blue-600 text-white shadow-xs cursor-pointer active:scale-[0.99]"
+                  : "bg-[#D6E4FF] text-[#8DA4D0] cursor-not-allowed"
+              }`}
+            >
+              {isSubmitting ? "Processing..." : "Accept & Continue"}
+            </button>
+
+            <button
+              type="button"
+              id="btn-decline-terms"
+              onClick={handleDecline}
+              className="px-5 py-2.5 rounded-lg text-xs sm:text-sm font-medium bg-[#F1F5F9] dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-[#E2E8F0] dark:hover:bg-slate-750 transition-all cursor-pointer active:scale-[0.99]"
+            >
+              Decline
+            </button>
+          </div>
+        </div>
+      </main>
+
+      {/* Footer Copyright */}
+      <footer className="text-center text-xs text-slate-400 dark:text-slate-500 pb-safe">
+        © 2025 Thendral Booking. All rights reserved.
+      </footer>
+    </div>
+  );
 }
