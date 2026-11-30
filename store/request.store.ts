@@ -71,7 +71,7 @@ export function onlineTrackingRecordId(request: ServiceRequest | null | undefine
 export const CHAT_SERVICE_REQUEST_ID_REQUIRED_MESSAGE =
     "Customer chat needs list/read request_id (the service request UUID stored as batchRequestId). Detail id, tracking record id, and MQTT queue id are not used.";
 
-function sameRequestUuid(a: string, b: string): boolean {
+export function sameRequestUuid(a: string, b: string): boolean {
     return a.toLowerCase() === b.toLowerCase();
 }
 
@@ -223,7 +223,14 @@ export function returnFileServiceRequestId(
     request: ServiceRequest | null | undefined,
     requests?: ServiceRequest[],
 ): string | null {
-    return chatServiceRequestId(request, requests);
+    const chatReqId = chatServiceRequestId(request, requests);
+    if (chatReqId) return chatReqId;
+    if (!request) return null;
+    const detailId = requestDetailId(request);
+    if (detailId) return detailId;
+    if (typeof request.id === "string" && request.id.trim()) return request.id.trim();
+    if (typeof request.batchRequestId === "string" && request.batchRequestId.trim()) return request.batchRequestId.trim();
+    return null;
 }
 
 export function returnFileServiceRequestIdMissingReason(
@@ -277,6 +284,9 @@ function withPreservedReturnFile(
     const returnFiles = (existing?.documents ?? []).filter((doc) => doc.kind === "return_file");
     return {
         ...mapped,
+        referenceNumber: mapped.referenceNumber || existing?.referenceNumber,
+        finalDeliverableUrl: mapped.finalDeliverableUrl || existing?.finalDeliverableUrl,
+        finalDeliverableName: mapped.finalDeliverableName || existing?.finalDeliverableName,
         documents: [...(mapped.documents ?? []).filter((doc) => doc.kind !== "return_file"), ...returnFiles],
         returnFileStatus: existing?.returnFileStatus ?? mapped.returnFileStatus ?? "idle",
         returnFileError: existing?.returnFileError ?? mapped.returnFileError ?? "",
@@ -330,21 +340,34 @@ function resolveQueueIdForMutation(requestId: string, requests: ServiceRequest[]
     return queueId;
 }
 
-export function requestDetailId(request: ServiceRequest): string | null {
+export function requestDetailId(request: ServiceRequest | null | undefined): string | null {
+    if (!request) return null;
+    const queueId = request.queueId?.trim() || "";
+    const batchId = request.batchRequestId?.trim() || "";
+    const customerReqId = request.customerRequestId?.trim() || "";
+    const trackingId = request.trackingRecordId?.trim() || "";
+
     const stored = typeof request.detailId === "string" ? request.detailId.trim() : "";
     if (stored) {
-        if (request.queueId && sameRequestUuid(stored, request.queueId)) {
+        if (queueId && sameRequestUuid(stored, queueId)) {
             /* stored value is the queue id, not a detail row */
-        } else if (request.trackingRecordId && sameRequestUuid(stored, request.trackingRecordId)) {
+        } else if (batchId && sameRequestUuid(stored, batchId)) {
+            /* stored value is the batch id, not a detail row */
+        } else if (customerReqId && sameRequestUuid(stored, customerReqId)) {
+            /* stored value is the customer request id */
+        } else if (trackingId && sameRequestUuid(stored, trackingId)) {
             /* stored value is the tracking record, not a detail row */
         } else {
             return stored;
         }
     }
-    if (!request.id) return null;
-    if (request.queueId && sameRequestUuid(request.id, request.queueId)) return null;
-    if (request.trackingRecordId && sameRequestUuid(request.id, request.trackingRecordId)) return null;
-    return request.id;
+    const id = typeof request.id === "string" ? request.id.trim() : "";
+    if (!id) return null;
+    if (queueId && sameRequestUuid(id, queueId)) return null;
+    if (batchId && sameRequestUuid(id, batchId)) return null;
+    if (customerReqId && sameRequestUuid(id, customerReqId)) return null;
+    if (trackingId && sameRequestUuid(id, trackingId)) return null;
+    return id;
 }
 
 function notTrackingId(value: string | null | undefined, request: ServiceRequest | null | undefined): string | null {
@@ -377,9 +400,26 @@ export function extraTimeRequestId(request: ServiceRequest | null | undefined): 
  * Fall back to list/read `request_id`. Never detail id or tracking-record id.
  */
 export function shopUnassignRequestId(request: ServiceRequest | null | undefined): string | null {
+    if (!request) return null;
     const queue = queueActionId(request);
     if (queue) return queue;
-    return canonicalChatRequestId(request);
+    const chatReq = canonicalChatRequestId(request);
+    if (chatReq) return chatReq;
+    const detailId = requestDetailId(request);
+    const trackingId = onlineTrackingRecordId(request);
+    const candidates = [
+        request.batchRequestId,
+        request.customerRequestId,
+        request.request_id,
+        request.id,
+    ];
+    for (const c of candidates) {
+        const u = asUuid(c);
+        if (u && (!detailId || !sameRequestUuid(u, detailId)) && (!trackingId || !sameRequestUuid(u, trackingId))) {
+            return u;
+        }
+    }
+    return null;
 }
 
 /**
@@ -446,13 +486,18 @@ function applyOnlineUploadTrackingIds(
         ackRequestIdByDetailId.set(detailId.toLowerCase(), ackRequestId);
     }
     return requests.map((req) => {
-        if (req.deliveryMode !== "online_upload") return req;
+        const isOnlineUpload = req.deliveryMode === "online_upload";
+        const isDirectVisit = req.deliveryMode === "direct_visit";
+        if (!isOnlineUpload && !isDirectVisit) return req;
         const storedDetailId = typeof req.detailId === "string" ? req.detailId.trim() : "";
         const detailId = storedDetailId || requestDetailId(req);
         if (!detailId) return req;
         const ackRequestId = ackRequestIdByDetailId.get(detailId.toLowerCase());
         if (!ackRequestId) return req;
         if (sameRequestUuid(ackRequestId, detailId)) return req;
+        if (isDirectVisit) {
+            return { ...req, trackingRecordId: ackRequestId };
+        }
         return {
             ...req,
             trackingRecordId: ackRequestId,
@@ -599,11 +644,27 @@ function pickUniquePendingDetail(
     const customerUserId = asUuid(hint.customerUserId);
     const phone = phoneDigits(hint.customerPhone);
     const serviceId = catalogServiceIdFromRequest(hint);
+    const batchId = hint.batchRequestId || hint.customerRequestId;
 
+    const isEligibleStatus = (status?: string | null) =>
+        !status || status === "pending" || status === "active" || status === "in_progress";
+
+    // 1. Primary match: parent batch/service request grouping ID
+    if (batchId) {
+        const batchMatches = items.filter((item) => {
+            const id = uuidIfNotQueue(item.id, queueId);
+            if (!id) return false;
+            const itemBatch = (typeof item.request_id === "string" && item.request_id.trim()) || "";
+            return isEligibleStatus(item.status) && itemBatch && sameRequestUuid(itemBatch, batchId);
+        });
+        if (batchMatches.length === 1) return batchMatches[0];
+    }
+
+    // 2. Secondary match: filter out queue ID and check eligible statuses
     let matches = items.filter((item) => {
         const id = uuidIfNotQueue(item.id, queueId);
         if (!id) return false;
-        return !item.status || item.status === "pending";
+        return isEligibleStatus(item.status);
     });
 
     if (!customerUserId && phone.length < 10) {
@@ -698,7 +759,7 @@ function formatDocBytes(bytes: number, decimals = 1): string {
     return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i] || "B"}`;
 }
 
-function isHttpUrl(value: string): boolean {
+function _isHttpUrl(value: string): boolean {
     try {
         const url = new URL(value);
         return url.protocol === "http:" || url.protocol === "https:";
@@ -752,7 +813,7 @@ export function mapProvidedDocuments(item: RawServiceRequest): ProvidedDocument[
             id: `inv-${item.id}`,
             label: "Tax Invoice & Receipt",
             kind: "invoice",
-            fileName: `Invoice_${item.id.slice(0, 8)}.pdf`,
+            fileName: "Invoice.pdf",
             fileSize: "PDF Document",
             fileType: "PDF",
             uploadedAt: item.created_at || null,
@@ -972,14 +1033,60 @@ export const mapToUI = (item: RawServiceRequest): ServiceRequest => {
         createdAt: item.created_at,
 
         status: item.status,
+        unassigned_at: (item.unassigned_at as string | undefined) || (raw.unassigned_at as string | undefined) || null,
+        unserved_reason: (item.unserved_reason as string | undefined) || (raw.unserved_reason as string | undefined) || null,
+        shopId: asUuid(shopData.id) || asUuid(raw.shop_id as string | undefined) || asUuid((item as unknown as Record<string, unknown>).shop_id) || null,
         priority: 'medium',
 
         amount,
 
+        finalDeliverableUrl: (() => {
+            const rec = item as unknown as Record<string, unknown>;
+            const rData = rec.request_data as Record<string, unknown> | undefined;
+            const sData = rec.service_data as Record<string, unknown> | undefined;
+            const url =
+                rec.final_deliverable_url ||
+                rec.finalDeliverableUrl ||
+                rec.deliverable_url ||
+                rec.certificate_url ||
+                rec.return_file_url ||
+                rec.file_url ||
+                rData?.final_deliverable_url ||
+                rData?.finalDeliverableUrl ||
+                rData?.deliverable_url ||
+                rData?.certificate_url ||
+                rData?.file_url ||
+                sData?.final_deliverable_url ||
+                sData?.finalDeliverableUrl ||
+                sData?.deliverable_url ||
+                sData?.certificate_url ||
+                sData?.file_url;
+            return typeof url === "string" && url.trim() ? normalizeDocumentUrl(url.trim()) || url.trim() : undefined;
+        })(),
+        finalDeliverableName: (() => {
+            const rec = item as unknown as Record<string, unknown>;
+            const rData = rec.request_data as Record<string, unknown> | undefined;
+            const sData = rec.service_data as Record<string, unknown> | undefined;
+            const name =
+                rec.final_deliverable_name ||
+                rec.finalDeliverableName ||
+                rec.deliverable_name ||
+                rec.certificate_name ||
+                rData?.final_deliverable_name ||
+                rData?.finalDeliverableName ||
+                rData?.deliverable_name ||
+                rData?.certificate_name ||
+                sData?.final_deliverable_name ||
+                sData?.finalDeliverableName ||
+                sData?.deliverable_name ||
+                sData?.certificate_name;
+            return typeof name === "string" && name.trim() ? name.trim() : undefined;
+        })(),
+
         shopName: (shopData.name as string) || "Shop Center",
         shopLocation: (shopData.address as string) || "",
         shopRating: 4.5,
-        
+
         timeline: item.logs?.map((log) => ({
             id: log.id,
             timestamp: log.created_at,
@@ -1014,8 +1121,16 @@ export const mapToUI = (item: RawServiceRequest): ServiceRequest => {
         ],
 
         payment_status: item.payment_status,
+        payment_mode: item.payment_mode,
         otp: item.otp,
         documents: mapProvidedDocuments(item),
+        referenceNumber: (() => {
+            const rec = item as unknown as Record<string, unknown>;
+            const rData = rec.request_data as Record<string, unknown> | undefined;
+            const sData = rec.service_data as Record<string, unknown> | undefined;
+            const ref = rec.reference_number ?? rec.acknowledgment_number ?? rec.referenceNumber ?? rData?.reference_number ?? rData?.acknowledgment_number ?? sData?.reference_number ?? sData?.acknowledgment_number;
+            return typeof ref === "string" && ref.trim() ? ref.trim() : undefined;
+        })(),
         returnFileStatus: "idle",
         returnFileError: "",
         notes: (() => {
@@ -1030,8 +1145,8 @@ export const mapToUI = (item: RawServiceRequest): ServiceRequest => {
         is_delivery_opted: typeof (item as { is_delivery_opted?: unknown }).is_delivery_opted === "boolean"
             ? (item as { is_delivery_opted: boolean }).is_delivery_opted
             : typeof ((item as { request_data?: unknown }).request_data as { is_delivery_opted?: unknown } | undefined)?.is_delivery_opted === "boolean"
-            ? (((item as { request_data?: unknown }).request_data as unknown) as { is_delivery_opted: boolean }).is_delivery_opted
-            : undefined,
+                ? (((item as { request_data?: unknown }).request_data as unknown) as { is_delivery_opted: boolean }).is_delivery_opted
+                : undefined,
         ...mapDeliveryFields({
             ...item,
             delivery_mode: item.delivery_mode ?? (item as unknown as Record<string, unknown>).delivery_mode,
@@ -1427,6 +1542,12 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                         detailId: mapped.detailId || prev?.detailId || null,
                         trackingRecordId: mapped.trackingRecordId || prev?.trackingRecordId || null,
                         phonePeMerchantOrderId: mapped.phonePeMerchantOrderId ?? prev?.phonePeMerchantOrderId ?? null,
+                        referenceNumber: mapped.referenceNumber || prev?.referenceNumber,
+                        finalDeliverableUrl: mapped.finalDeliverableUrl || prev?.finalDeliverableUrl,
+                        finalDeliverableName: mapped.finalDeliverableName || prev?.finalDeliverableName,
+                        unassigned_at: mapped.unassigned_at || prev?.unassigned_at || null,
+                        unserved_reason: mapped.unserved_reason || prev?.unserved_reason || null,
+                        shopId: mapped.shopId || prev?.shopId || null,
                     }, prev);
                 });
                 const newOptimisticIds = new Set(state.optimisticIds);
@@ -1442,7 +1563,18 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                         if (
                             pendingReq.batchRequestId &&
                             candidate.batchRequestId &&
-                            pendingReq.batchRequestId === candidate.batchRequestId
+                            (pendingReq.batchRequestId === candidate.batchRequestId ||
+                                sameRequestUuid(pendingReq.batchRequestId, candidate.batchRequestId))
+                        ) {
+                            return true;
+                        }
+                        if (
+                            candidate.batchRequestId &&
+                            (candidate.batchRequestId === pendingReq.id ||
+                                sameRequestUuid(candidate.batchRequestId, pendingReq.id) ||
+                                (pendingReq.queueId &&
+                                    (candidate.batchRequestId === pendingReq.queueId ||
+                                        sameRequestUuid(candidate.batchRequestId, pendingReq.queueId))))
                         ) {
                             return true;
                         }
@@ -1564,7 +1696,29 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
     },
 
     fetchRequestById: async (id: string) => {
-        if (!id) return null;
+        if (!id || !asUuid(id)) return null;
+
+        // Guard: Prevent calling /service-request/read with an unverified queue ID or tracking ID
+        const known = findRequestByAnyId(get().requests, id);
+        if (known) {
+            const queue = queueActionId(known);
+            const tracking = onlineTrackingRecordId(known);
+            if (queue && sameRequestUuid(id, queue)) {
+                const actualDetail = requestDetailId(known);
+                if (!actualDetail || sameRequestUuid(actualDetail, queue)) {
+                    // Do not call GET /read with a queue ID
+                    return known;
+                }
+                id = actualDetail;
+            } else if (tracking && sameRequestUuid(id, tracking)) {
+                const actualDetail = requestDetailId(known);
+                if (!actualDetail || sameRequestUuid(actualDetail, tracking)) {
+                    return known;
+                }
+                id = actualDetail;
+            }
+        }
+
         try {
             const raw = await getServiceRequestById(id);
             if (!raw) return null;
@@ -1585,6 +1739,12 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                         detailId: mapped.detailId || existing?.detailId || null,
                         trackingRecordId: mapped.trackingRecordId || existing?.trackingRecordId || null,
                         phonePeMerchantOrderId: mapped.phonePeMerchantOrderId ?? existing?.phonePeMerchantOrderId ?? null,
+                        referenceNumber: mapped.referenceNumber || existing?.referenceNumber,
+                        finalDeliverableUrl: mapped.finalDeliverableUrl || existing?.finalDeliverableUrl,
+                        finalDeliverableName: mapped.finalDeliverableName || existing?.finalDeliverableName,
+                        unassigned_at: mapped.unassigned_at || existing?.unassigned_at || null,
+                        unserved_reason: mapped.unserved_reason || existing?.unserved_reason || null,
+                        shopId: mapped.shopId || existing?.shopId || null,
                     }, existing)],
                     get().onlineTrackingItems,
                 )[0];
@@ -1606,7 +1766,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
 
     fetchReturnFile: async (requestId, opts) => {
         const existing = findRequestByAnyId(get().requests, requestId);
-        if (!existing || existing.deliveryMode !== "online_upload") return;
+        if (!existing) return;
 
         const pathId = returnFileServiceRequestId(existing, get().requests);
         if (!pathId) {
@@ -1614,10 +1774,10 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                 requests: state.requests.map((row) =>
                     isSameOrderRow(row, existing)
                         ? {
-                              ...row,
-                              returnFileStatus: "error",
-                              returnFileError: returnFileServiceRequestIdMissingReason(row),
-                          }
+                            ...row,
+                            returnFileStatus: "error",
+                            returnFileError: returnFileServiceRequestIdMissingReason(row),
+                        }
                         : row,
                 ),
             }));
@@ -1642,11 +1802,15 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
         try {
             const items = await getServiceRequestReturnFile(pathId);
             const docs = mapReturnFileItemsToDocuments(items, existing.id);
+            const returnUrl = docs[0]?.url || null;
+            const returnName = docs[0]?.fileName || docs[0]?.label || null;
             set((state) => ({
                 requests: state.requests.map((row) => {
                     if (!isSameOrderRow(row, existing)) return row;
                     return {
                         ...row,
+                        finalDeliverableUrl: returnUrl || row.finalDeliverableUrl,
+                        finalDeliverableName: returnName || row.finalDeliverableName,
                         documents: [
                             ...(row.documents ?? []).filter((doc) => doc.kind !== "return_file"),
                             ...docs,
@@ -1686,7 +1850,6 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
             const identity = findRequestByAnyId(get().requests, queueId) || request;
             const customerUserId = asUuid(identity.customerUserId);
             const params: Record<string, string | number> = {
-                status: "pending",
                 limit: 100,
                 offset: 0,
             };
@@ -1707,13 +1870,17 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
             const merged: ServiceRequest = applyOnlineUploadTrackingIds(
                 [withPreservedReturnFile({
                     ...mapped,
+                    id: mapped.id,
+                    detailId: mapped.detailId || mapped.id || identity.detailId || null,
                     queueId,
                     batchRequestId: mapped.batchRequestId || identity.batchRequestId || null,
                     customerUserId: mapped.customerUserId || identity.customerUserId || null,
                     catalogServiceId: mapped.catalogServiceId || catalogServiceIdFromRequest(identity),
-                    detailId: mapped.detailId || identity.detailId || null,
                     trackingRecordId: mapped.trackingRecordId || identity.trackingRecordId || null,
                     status: mapped.status === "upcoming" ? "pending" : mapped.status,
+                    unassigned_at: mapped.unassigned_at || identity.unassigned_at || null,
+                    unserved_reason: mapped.unserved_reason || identity.unserved_reason || null,
+                    shopId: mapped.shopId || identity.shopId || null,
                 }, identity)],
                 get().onlineTrackingItems,
             )[0];
@@ -1766,7 +1933,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
             throw new Error(ONLINE_TRACKING_RECORD_ID_REQUIRED_MESSAGE);
         }
         await startServiceOrder(trackingId);
-        get().updateLocalRequest(trackingId, (req) => ({
+        get().updateLocalRequest(existing?.id || trackingId, (req) => ({
             ...req,
             status: 'in_progress',
             timeline: [
@@ -1815,6 +1982,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                 get().updateLocalRequest(present.id, (req) => ({
                     ...req,
                     queueId: req.queueId || claimId,
+                    batchRequestId: req.batchRequestId || claimId,
                     status: "accepted",
                     trackingRecordId: req.trackingRecordId ?? null,
                     timeline: [
@@ -1832,7 +2000,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                 get().addRequest({
                     id: claimId,
                     queueId: claimId,
-                    batchRequestId: null,
+                    batchRequestId: claimId,
                     detailId: null,
                     trackingRecordId: null,
                     customerUserId: null,
@@ -1872,8 +2040,17 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
             }
             await get().fetchOnlineTrackingList();
             const fallback = findRequestByAnyId(get().requests, claimId) || existing;
-            if (fallback) {
-                return { ...fallback, status: "accepted" as const, queueId: fallback.queueId || claimId };
+            const detailId = fallback ? requestDetailId(fallback) : null;
+            if (detailId) {
+                try {
+                    await get().fetchRequestById(detailId);
+                } catch {
+                    // Non-fatal if detail read fails
+                }
+            }
+            const refreshedFallback = findRequestByAnyId(get().requests, claimId) || fallback || existing;
+            if (refreshedFallback) {
+                return { ...refreshedFallback, status: "accepted" as const, queueId: refreshedFallback.queueId || claimId };
             }
             throw new Error("Order was claimed but this session has no local row to attach. Refresh My Requests after the list returns the tracking record.");
         } finally {
@@ -1897,6 +2074,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
         await uploadAcknowledgment(trackingId, number, file);
         get().updateLocalRequest(trackingId, (req) => ({
             ...req,
+            status: "acknowledgment_sent",
             referenceNumber: number,
         }));
         const row = findRequestByAnyId(get().requests, trackingId);
@@ -2009,6 +2187,24 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                 await get().fetchOnlineTrackingList();
             }
             return message || "Order unassigned.";
+        } catch (err: unknown) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            if (errMsg.toLowerCase().includes("needs_reassignment") || errMsg.toLowerCase().includes("already unassigned")) {
+                const shopId = useShopStore.getState().shop?.id;
+                set((state) => ({
+                    requests: state.requests.filter(
+                        (row) => row.id !== pathId && row.queueId !== pathId && row.id !== existing?.id,
+                    ),
+                }));
+                if (shopId) {
+                    await get().fetchRequests(shopId, false);
+                }
+                if (existing?.deliveryMode === "online_upload") {
+                    await get().fetchOnlineTrackingList();
+                }
+                return "Order has already been unassigned and queued for reassignment.";
+            }
+            throw err;
         } finally {
             unassignInFlight.delete(pathId);
         }
@@ -2130,13 +2326,13 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                     : status.paymentState === "paid" && !verifyAttempted
                         ? PHONEPE_TRACKING_ID_REQUIRED_MESSAGE
                         : status.message ||
-                          (status.paymentState === "pending"
-                              ? "PhonePe payment is still pending."
-                              : status.paymentState === "failed"
+                        (status.paymentState === "pending"
+                            ? "PhonePe payment is still pending."
+                            : status.paymentState === "failed"
                                 ? "PhonePe payment failed."
                                 : status.paymentState === "cancelled"
-                                  ? "PhonePe payment was cancelled."
-                                  : "PhonePe payment is not confirmed yet.");
+                                    ? "PhonePe payment was cancelled."
+                                    : "PhonePe payment is not confirmed yet.");
 
             return { status, confirmedPaid, verifyAttempted, message };
         } finally {
@@ -2150,7 +2346,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
             await cancelServiceRequestByShop(requestId, reason, resolvedShopId);
             get().updateLocalRequest(requestId, (req) => ({
                 ...req,
-                status: 'rejected',
+                status: 'cancelled_by_shop',
                 rejectionReason: reason,
                 rejectionSource: 'shop',
                 rejectionType: 'work_abandonment',
@@ -2165,6 +2361,10 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                     },
                 ],
             }));
+            const activeShop = useShopStore.getState().shop?.id;
+            if (activeShop) {
+                await get().fetchRequests(activeShop, false);
+            }
         } catch (err: unknown) {
             throw err;
         }
@@ -2179,7 +2379,11 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
     updateLocalRequest: (requestId: string, updater: (req: ServiceRequest) => ServiceRequest) => {
         set((state) => ({
             requests: state.requests.map((req) =>
-                req.id === requestId || req.queueId === requestId || req.trackingRecordId === requestId
+                req.id === requestId ||
+                    req.queueId === requestId ||
+                    req.trackingRecordId === requestId ||
+                    (req.batchRequestId && req.batchRequestId === requestId) ||
+                    (req.detailId && req.detailId === requestId)
                     ? updater(req)
                     : req
             ),
@@ -2251,6 +2455,8 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                 const hint = findRequestByAnyId(get().requests, queueId) || existing;
                 const merged: ServiceRequest = {
                     ...detail,
+                    id: detail.id,
+                    detailId: detail.detailId || (detail.id !== queueId ? detail.id : null),
                     queueId,
                     batchRequestId: detail.batchRequestId || batchId,
                     customerUserId: detail.customerUserId || hint?.customerUserId || null,
@@ -2297,6 +2503,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
                     const merged = commitResolved({
                         ...current,
                         id: detailFromAccept,
+                        detailId: detailFromAccept,
                     });
                     void get().loadDashboardStats(resolvedShopId);
                     return merged;
@@ -2474,6 +2681,7 @@ export const useServiceRequestStore = create<ServiceRequestStore>((set, get) => 
             get().updateLocalRequest(request_id, (req) => ({
                 ...req,
                 payment_status: 'paid',
+                payment_mode: payload.payment_mode,
                 paymentCollected: true,
                 timeline: [
                     ...(req.timeline || []),
@@ -2673,7 +2881,7 @@ export const mapMqttToUI = (rawItem: any): ServiceRequest => {
 
         payment_status: innerData.payment_status || 'pending',
         otp: innerData.otp || '',
-                ...mapDeliveryFields({
+        ...mapDeliveryFields({
             ...innerData,
             delivery_mode: innerData.delivery_mode ?? data.delivery_mode ?? 'direct_visit',
             delivery_status: innerData.delivery_status ?? data.delivery_status,
@@ -2741,14 +2949,14 @@ export function extractQueueServiceRequestId(item: unknown): string | null {
         const clashesDetail =
             Boolean(
                 detailId &&
-                    sameRequestUuid(fromServiceRequestId, detailId) &&
-                    !(fromRequestId && sameRequestUuid(fromServiceRequestId, fromRequestId)),
+                sameRequestUuid(fromServiceRequestId, detailId) &&
+                !(fromRequestId && sameRequestUuid(fromServiceRequestId, fromRequestId)),
             );
         const clashesTracking =
             Boolean(
                 trackingId &&
-                    sameRequestUuid(fromServiceRequestId, trackingId) &&
-                    !(fromRequestId && sameRequestUuid(fromServiceRequestId, fromRequestId)),
+                sameRequestUuid(fromServiceRequestId, trackingId) &&
+                !(fromRequestId && sameRequestUuid(fromServiceRequestId, fromRequestId)),
             );
         if (!clashesDetail && !clashesTracking) return fromServiceRequestId;
     }

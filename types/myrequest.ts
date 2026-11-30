@@ -7,7 +7,8 @@ export type RequestStatus =
   | "applied"
   | "acknowledgment_sent"
   | "completed"
-  | "rejected";
+  | "rejected"
+  | "cancelled_by_shop";
 
 export const REQUEST_TRANSITIONS: Record<
   RequestStatus,
@@ -17,19 +18,21 @@ export const REQUEST_TRANSITIONS: Record<
 
   pending: ["active", "in_progress"],
 
-  accepted: ["in_progress", "active", "rejected"],
+  accepted: ["in_progress", "active", "rejected", "cancelled_by_shop"],
 
-  "active": ["applied", "acknowledgment_sent", "rejected"],
+  "active": ["applied", "acknowledgment_sent", "rejected", "cancelled_by_shop"],
 
-  in_progress: ["applied", "acknowledgment_sent", "rejected"],
+  in_progress: ["applied", "acknowledgment_sent", "rejected", "cancelled_by_shop"],
 
-  applied: ["completed"],
+  applied: ["completed", "cancelled_by_shop"],
 
-  acknowledgment_sent: ["completed"],
+  acknowledgment_sent: ["completed", "cancelled_by_shop"],
 
   completed: [],
 
   rejected: [],
+
+  cancelled_by_shop: [],
 };
 
 export type RequestPriority = 'high' | 'medium' | 'low';
@@ -138,6 +141,7 @@ export interface ServiceRequest {
   notes?: string[];
   rejectionReason?: string;
   payment_status: RawServiceRequest['payment_status'];
+  payment_mode?: 'cash' | 'online' | string;
   documents?: ProvidedDocument[];
   deliveryMode: 'direct_visit' | 'doorstep_delivery' | 'online_upload';
   is_delivery_opted?: boolean;
@@ -162,6 +166,9 @@ export interface ServiceRequest {
   walletCreditedAmount?: number | null;
   walletCreditedAt?: string | null;
   walletTxId?: string | null;
+  unassigned_at?: string | null;
+  unserved_reason?: string | null;
+  shopId?: string | null;
 }
 
 export interface RawServiceRequest {
@@ -169,6 +176,10 @@ export interface RawServiceRequest {
   request_id: string;
   status: RequestStatus;
   payment_status: 'pending' | 'paid';
+  payment_mode?: 'cash' | 'online' | string;
+  unassigned_at?: string | null;
+  unserved_reason?: string | null;
+  shop_id?: string | null;
   otp: string;
   created_at: string;
 

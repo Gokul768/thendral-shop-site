@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { ServiceRequest } from "@/types/myrequest";
-import { formatCustomerVisibleRequestId, queueActionId, QUEUE_ID_REQUIRED_MESSAGE } from "@/store/request.store";
+import { queueActionId, QUEUE_ID_REQUIRED_MESSAGE } from "@/store/request.store";
 import {
   FiMapPin,
   FiX,
@@ -139,9 +139,6 @@ export default function PendingDirectVisitsModal({
                   {/* Left Info */}
                   <div className="space-y-1.5 min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-mono font-medium text-slate-500 dark:text-slate-400">
-                        #{formatCustomerVisibleRequestId(req)}
-                      </span>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 border border-teal-200/80 dark:border-teal-800">
                         <FiMapPin className="w-3 h-3" />
                         Direct Visit

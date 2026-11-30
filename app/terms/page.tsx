@@ -258,13 +258,13 @@ export default function TermsPage() {
             </span>
           </label>
 
-          <div className="flex items-center gap-3 pt-0.5">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 pt-0.5 w-full sm:w-auto">
             <button
               type="button"
               id="btn-continue-dashboard"
               onClick={handleContinue}
               disabled={!isAgreed || isSubmitting}
-              className={`px-5 py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-all flex items-center justify-center ${
+              className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-all flex items-center justify-center ${
                 isAgreed && !isSubmitting
                   ? "bg-[#1677FF] hover:bg-blue-600 text-white shadow-xs cursor-pointer active:scale-[0.99]"
                   : "bg-[#D6E4FF] text-[#8DA4D0] cursor-not-allowed"
@@ -277,7 +277,7 @@ export default function TermsPage() {
               type="button"
               id="btn-decline-terms"
               onClick={handleDecline}
-              className="px-5 py-2.5 rounded-lg text-xs sm:text-sm font-medium bg-[#F1F5F9] dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-[#E2E8F0] dark:hover:bg-slate-750 transition-all cursor-pointer active:scale-[0.99]"
+              className="w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs sm:text-sm font-medium bg-[#F1F5F9] dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-[#E2E8F0] dark:hover:bg-slate-750 transition-all cursor-pointer active:scale-[0.99]"
             >
               Decline
             </button>

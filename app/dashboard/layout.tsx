@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuthStore } from '@/store/authStore';
 import { useShopStore } from '@/store/shopStore';
@@ -12,10 +13,12 @@ import { DesktopHeader, HeaderUserData } from '@/components/dashboard/DesktopHea
 import { MobileHeader } from '@/components/dashboard/MobileHeader';
 import { MobileBottomNav } from '@/components/dashboard/MobileBottomNav';
 import DisclaimerDialog from '@/components/dashboard/Disclaimer';
-import AgreementDialog from '@/components/dashboard/Agreement';
+const AgreementDialog = dynamic(() => import('@/components/dashboard/Agreement'), {
+  ssr: false,
+});
 import MqttRequestListener from '@/components/common/MqttRequestListener';
 import toast from 'react-hot-toast';
-import { performServerLogout } from '@/lib/api';
+import { performServerLogout, fetchShopInboxUnread } from '@/lib/api';
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -26,32 +29,34 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const pathname = usePathname();
   const isDashboard = pathname === '/dashboard';
   const isMessages = pathname?.startsWith('/dashboard/messages');
-  const { user, accessToken } = useAuthStore();
+  const user = useAuthStore((s) => s.user);
+  const accessToken = useAuthStore((s) => s.accessToken);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
     if (isLoggingOut) return;
     setIsLoggingOut(true);
     await performServerLogout();
-  };
-  const {
-    shop,
-    loading: shopLoading,
-    error: shopError,
-    fetchShopByUser,
-    toggleOnline,
-    toggleLoading,
-  } = useShopStore();
+  }, [isLoggingOut]);
 
-  const handleToggleOnlineStatus = async (next: boolean) => {
+  const shop = useShopStore((s) => s.shop);
+  const shopLoading = useShopStore((s) => s.loading);
+  const shopError = useShopStore((s) => s.error);
+  const fetchShopByUser = useShopStore((s) => s.fetchShopByUser);
+  const toggleOnline = useShopStore((s) => s.toggleOnline);
+  const toggleLoading = useShopStore((s) => s.toggleLoading);
+
+  const handleToggleOnlineStatus = useCallback(async (next: boolean) => {
     try {
       await toggleOnline(next);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to update online status";
       toast.error(message);
     }
-  };
+  }, [toggleOnline]);
 
   const [showNotifications, setShowNotifications] = useState(false);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const effectiveUnreadMessages = isMessages ? 0 : unreadMessagesCount;
   const [hydrated, setHydrated] = useState(false);
   const [shopLoaded, setShopLoaded] = useState(false);
 
@@ -62,7 +67,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const isOnline = shop?.is_online ?? false;
 
-  const toggleNotifications = () => setShowNotifications((v) => !v);
+  const toggleNotifications = useCallback(() => setShowNotifications((v) => !v), []);
 
   useEffect(() => {
     const markReady = () => {
@@ -159,6 +164,28 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     return () => clearTimeout(timer);
   }, [hydrated]);
 
+  useEffect(() => {
+    if (isMessages || !accessToken) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const response = await fetchShopInboxUnread();
+        const count = Number(response?.data?.unread_count);
+        if (!cancelled && response?.success && Number.isFinite(count)) {
+          setUnreadMessagesCount(count);
+        }
+      } catch {
+        if (!cancelled) setUnreadMessagesCount(0);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isMessages, accessToken]);
+
   const handleAcceptDisclaimer = () => {
     localStorage.setItem("thendral_disclaimer_accepted", "true");
     setShowDisclaimer(false);
@@ -167,16 +194,17 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   // Sequence logic: Disclaimer -> Agreement -> Dashboard
   const showAgreement = disclaimerChecked && !showDisclaimer && !agreementDismissed && Boolean(shop && !shop.service_agreement);
 
-  const userData: HeaderUserData | null = user
-    ? {
-        name: user.name || 'User',
-        email: user.email_id || 'no-email',
-        shop_name: shop?.name,
-        shop_location: shop?.address,
-        shop_id: shop?.shop_id,
-        avatarInitial: (user.name?.charAt(0) || 'U').toUpperCase(),
-      }
-    : null;
+  const userData: HeaderUserData | null = useMemo(() => {
+    if (!user) return null;
+    return {
+      name: user.name || 'User',
+      email: user.email_id || 'no-email',
+      shop_name: shop?.name,
+      shop_location: shop?.address,
+      shop_id: shop?.shop_id,
+      avatarInitial: (user.name?.charAt(0) || 'U').toUpperCase(),
+    };
+  }, [user, shop]);
 
 
   if (!accessToken || !hydrated || !profileVerified) {
@@ -238,7 +266,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
 
   return (
-    <div className="min-h-screen bg-slate-50 sm:bg-white lg:bg-[#F7F8FA] dark:bg-slate-950">
+    <div data-dashboard-shell="true" className="min-h-screen bg-slate-50 sm:bg-white lg:bg-[#F7F8FA] dark:bg-slate-950">
 
       <MobileHeader
         isOnline={isOnline}
@@ -247,7 +275,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         userData={userData}
       />
 
-      <DesktopSidebar handleLogout={handleLogout} />
+      <DesktopSidebar handleLogout={handleLogout} unread={effectiveUnreadMessages} />
 
       <DesktopHeader
         showNotifications={showNotifications}
@@ -259,21 +287,18 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       />
 
       <main
+        data-dashboard-main="true"
         className={`lg:ml-[288px] relative z-0 ${
           isMessages
             ? "h-[100vh] h-[100dvh] overflow-hidden"
-            : isDashboard
-            ? "max-md:h-[100dvh] max-md:overflow-hidden md:min-h-screen md:overflow-visible"
             : "min-h-screen"
         } bg-[#F7F8FA] dark:bg-slate-950`}
       >
         <div
           className={
-            isDashboard
-              ? "max-md:h-full max-md:flex max-md:flex-col max-md:overflow-hidden max-md:px-3.5 max-md:pt-[calc(env(safe-area-inset-top,0px)+56px+10px)] max-md:pb-[70px] md:block md:min-h-screen md:overflow-visible md:px-6 md:pt-[calc(env(safe-area-inset-top,0px)+56px+16px)] md:pb-24 lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:pb-8"
-              : isMessages
-              ? "messages-layout-container h-full max-md:p-0 max-md:pt-[calc(env(safe-area-inset-top,0px)+56px)] [body[data-hide-bottom-nav='true']_&]:max-md:pt-0 max-md:pb-16 [body[data-hide-bottom-nav='true']_&]:max-md:pb-0 md:p-3 lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:pb-3.5 overflow-hidden"
-              : "pt-[calc(env(safe-area-inset-top,0px)+56px+10px)] sm:pt-[calc(env(safe-area-inset-top,0px)+56px+16px)] lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:mt-0 px-3.5 sm:px-6 pb-32 pb-safe lg:pb-8"
+            isMessages
+              ? "messages-layout-container h-full max-md:p-0 max-md:pt-[calc(var(--tb-safe-top,0px)+56px)] [body[data-hide-bottom-nav='true']_&]:max-md:pt-0 max-md:pb-[calc(4rem+var(--tb-safe-bottom,0px))] [body[data-hide-bottom-nav='true']_&]:max-md:pb-0 md:p-3 lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:pb-3.5 overflow-hidden"
+              : "pt-[calc(var(--tb-safe-top,0px)+66px)] sm:pt-[calc(var(--tb-safe-top,0px)+72px)] lg:pl-0 lg:pr-6 xl:pr-8 lg:pt-[92px] lg:mt-0 px-3.5 sm:px-6 pb-[calc(7rem+var(--tb-safe-bottom,0px))] md:pb-24 lg:pb-8"
           }
         >
           {shop ? children : (
@@ -284,7 +309,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         </div>
       </main>
 
-      <MobileBottomNav />
+      <MobileBottomNav unread={effectiveUnreadMessages} />
 
       {/* ── Real-time MQTT new-request listener & alert popup ── */}
       {(isOnline || process.env.NODE_ENV !== 'production') && <MqttRequestListener />}

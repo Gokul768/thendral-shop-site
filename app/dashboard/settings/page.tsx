@@ -12,7 +12,9 @@ import {
   revokeAuthSession,
   UserSession,
   performServerLogout,
+  getShopBankDetails,
 } from "@/lib/api";
+import { ShopBankDetails } from "@/types/wallet";
 import toast from "react-hot-toast";
 import api from "@/lib/api";
 import { ENDPOINTS } from "@/lib/endpoints";
@@ -45,9 +47,14 @@ import {
   Smartphone,
 } from "lucide-react";
 import { useTheme } from "next-themes";
-import ShopServiceCatalog from "@/components/dashboard/ShopServiceCatalog";
-import ShopOperationsPanel from "@/components/dashboard/ShopOperationsPanel";
-import ShopReferralPanel from "@/components/dashboard/ShopReferralPanel";
+import dynamic from "next/dynamic";
+
+const ShopOperationsPanel = dynamic(() => import("@/components/dashboard/ShopOperationsPanel"), {
+  ssr: false,
+});
+const ShopReferralPanel = dynamic(() => import("@/components/dashboard/ShopReferralPanel"), {
+  ssr: false,
+});
 
 function debounce<Args extends unknown[]>(fn: (...args: Args) => void, delay: number) {
   let timer: number;
@@ -107,6 +114,103 @@ function parseAddressString(addr: string): StructuredAddress {
   };
 }
 
+const EMPTY_BANK_TOKENS = new Set([
+  "",
+  "-",
+  "—",
+  "--",
+  "n/a",
+  "na",
+  "null",
+  "undefined",
+  "none",
+  "not provided",
+  "not available",
+]);
+
+function displayBankValue(value?: string): string {
+  const trimmed = (value || "").trim();
+  if (EMPTY_BANK_TOKENS.has(trimmed.toLowerCase())) return "";
+  return trimmed;
+}
+
+function maskAccountNumber(accountNumber?: string): string {
+  const num = displayBankValue(accountNumber);
+  if (!num) return "—";
+  if (num.length <= 4) return "••••";
+  return `•••• ${num.slice(-4)}`;
+}
+
+function hasProfileBankDetails(details: ShopBankDetails | null | undefined): boolean {
+  if (!details) return false;
+  return Boolean(
+    displayBankValue(details.bank_account_holder_name) ||
+      displayBankValue(details.bank_account_number) ||
+      displayBankValue(details.bank_ifsc_code) ||
+      displayBankValue(details.bank_name) ||
+      displayBankValue(details.upi_id) ||
+      displayBankValue(details.gpay_number)
+  );
+}
+
+function ProfileBankFields({
+  details,
+  loading,
+  columns = "two",
+}: {
+  details: ShopBankDetails | null;
+  loading: boolean;
+  columns?: "one" | "two";
+}) {
+  if (loading) {
+    return (
+      <div className="py-4 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+        <FiLoader className="w-3.5 h-3.5 animate-spin text-[#1677FF]" />
+        <span>Loading bank details...</span>
+      </div>
+    );
+  }
+
+  if (!hasProfileBankDetails(details)) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/40 px-3 py-4 text-center">
+        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+          No bank account details saved
+        </p>
+        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+          Add or edit the account from Wallet. Profile only displays the saved details.
+        </p>
+      </div>
+    );
+  }
+
+  const rows: Array<[string, string, boolean]> = [
+    ["Account Holder Name", displayBankValue(details?.bank_account_holder_name) || "—", false],
+    ["Account Number", maskAccountNumber(details?.bank_account_number), true],
+    ["IFSC Code", displayBankValue(details?.bank_ifsc_code) || "—", true],
+    ["Bank Name", displayBankValue(details?.bank_name) || "—", false],
+    ["UPI ID", displayBankValue(details?.upi_id) || "—", true],
+    ["GPay Number", displayBankValue(details?.gpay_number) || "—", true],
+  ];
+
+  return (
+    <div className={columns === "one" ? "grid grid-cols-1 gap-3" : "grid grid-cols-2 gap-y-4 gap-x-4"}>
+      {rows.map(([label, value, mono]) => (
+        <div key={label} className="min-w-0">
+          <p className="text-xs font-medium text-slate-400 mb-0.5">{label}</p>
+          <p
+            className={`text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 break-all ${
+              mono ? "font-mono" : ""
+            }`}
+          >
+            {value}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function buildAddressString(parts: StructuredAddress): string {
   return [
     parts.doorNo,
@@ -123,8 +227,9 @@ function buildAddressString(parts: StructuredAddress): string {
 }
 
 export default function SettingsPage() {
-  const { user } = useAuthStore();
-  const { shop, fetchShopByUser } = useShopStore();
+  const user = useAuthStore((s) => s.user);
+  const shop = useShopStore((s) => s.shop);
+  const fetchShopByUser = useShopStore((s) => s.fetchShopByUser);
 
   const [sessionToken] = useState(generateSessionToken);
   const [loading, setLoading] = useState(false);
@@ -154,18 +259,6 @@ export default function SettingsPage() {
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
-  // Responsive breakpoint tracking to ensure only a single instance of ShopServiceCatalog mounts
-  const [isMobileView, setIsMobileView] = useState(false);
-
-  useEffect(() => {
-    const checkViewport = () => {
-      setIsMobileView(window.innerWidth < 768);
-    };
-    checkViewport();
-    window.addEventListener("resize", checkViewport);
-    return () => window.removeEventListener("resize", checkViewport);
-  }, []);
-
   // Security Information Modal
   const [showPasswordModal, setShowPasswordModal] = useState(false);
 
@@ -174,6 +267,8 @@ export default function SettingsPage() {
   const [sessionsLoading, setSessionsLoading] = useState<boolean>(true);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+  const [bankDetails, setBankDetails] = useState<ShopBankDetails | null>(null);
+  const [bankLoading, setBankLoading] = useState(true);
 
   const fetchActiveSessions = async () => {
     setSessionsLoading(true);
@@ -243,8 +338,27 @@ export default function SettingsPage() {
         console.warn("Could not load latest user profile:", err);
       }
     };
+    let active = true;
+    const loadBankDetails = async () => {
+      setBankLoading(true);
+      try {
+        const res = await getShopBankDetails();
+        if (!active) return;
+        setBankDetails(res?.data ?? null);
+      } catch (err) {
+        console.warn("Could not load shop bank details:", err);
+        if (active) setBankDetails(null);
+      } finally {
+        if (active) setBankLoading(false);
+      }
+    };
+
     fetchLatestProfile();
     fetchActiveSessions();
+    void loadBankDetails();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Hydrate from user & shop
@@ -838,31 +952,18 @@ export default function SettingsPage() {
                       Bank & UPI Details
                     </h2>
                   </div>
-                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
-                    Not Configured
+                  <span
+                    className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
+                      hasProfileBankDetails(bankDetails)
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {bankLoading ? "Loading" : hasProfileBankDetails(bankDetails) ? "Saved" : "Not Configured"}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-y-4 gap-x-4 pt-5">
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-0.5">Account Holder</p>
-                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-0.5">Bank Name</p>
-                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-0.5">Account Number</p>
-                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-0.5">IFSC Code</p>
-                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400 mb-0.5">UPI ID</p>
-                    <p className="text-xs font-medium text-slate-400 italic">Not on file</p>
-                  </div>
+                <div className="pt-5">
+                  <ProfileBankFields details={bankDetails} loading={bankLoading} />
                 </div>
               </div>
               <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800">
@@ -987,10 +1088,6 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          {/* Services We Provide */}
-          <div className="mt-6">
-            {!isMobileView && <ShopServiceCatalog />}
-          </div>
         </div>
       )}
 
@@ -1367,17 +1464,7 @@ export default function SettingsPage() {
                   <div className="p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/40 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                     Bank accounts, IFSC bindings, and UPI Virtual Payment Addresses (VPA) are strictly managed via your <strong>Merchant Wallet</strong>. Payout routing cannot be edited within this profile form.
                   </div>
-                  <div className="pt-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      DEFAULT SETTLEMENT ACCOUNT
-                    </p>
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 mt-1">
-                      State Bank of India •••• 9214
-                    </p>
-                    <span className="inline-block mt-1 text-[10px] font-semibold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full">
-                      Active
-                    </span>
-                  </div>
+                  <ProfileBankFields details={bankDetails} loading={bankLoading} columns="one" />
                   <a
                     href="/dashboard/wallet"
                     className="block w-full text-center py-2 px-3 rounded-xl bg-[#1677FF]/10 hover:bg-[#1677FF]/20 text-[#1677FF] text-xs font-semibold transition-colors mt-2"
@@ -1795,7 +1882,13 @@ export default function SettingsPage() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">Bank &amp; UPI Details</p>
-                    <p className="text-[11px] font-semibold text-[#1677FF] truncate">Managed in Wallet</p>
+                    <p className="text-[11px] font-semibold text-[#1677FF] truncate">
+                      {bankLoading
+                        ? "Loading bank details"
+                        : hasProfileBankDetails(bankDetails)
+                          ? `${displayBankValue(bankDetails?.bank_name) || "Saved account"} · ${maskAccountNumber(bankDetails?.bank_account_number)}`
+                          : "No bank account saved"}
+                    </p>
                   </div>
                 </div>
                 <FiChevronDown
@@ -1805,7 +1898,8 @@ export default function SettingsPage() {
                 />
               </button>
               {openAccordions.bankDetails && (
-                <div className="px-3.5 sm:px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="px-3.5 sm:px-4 pb-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <ProfileBankFields details={bankDetails} loading={bankLoading} />
                   <p className="text-xs text-slate-500 leading-relaxed">
                     Bank accounts and UPI routing are managed securely in Merchant Wallet.
                   </p>
@@ -1970,11 +2064,6 @@ export default function SettingsPage() {
                 </div>
               )}
             </div>
-          </div>
-
-          {/* Mobile Services We Provide */}
-          <div className="pt-1">
-            {isMobileView && <ShopServiceCatalog />}
           </div>
 
           {/* Mobile Log Out from Device */}
@@ -2276,6 +2365,7 @@ export default function SettingsPage() {
             <p className="text-[11px] text-slate-500 leading-relaxed">
               Bank &amp; UPI payout details are managed securely via Wallet. All payout changes undergo automated 2-factor authentication.
             </p>
+            <ProfileBankFields details={bankDetails} loading={bankLoading} />
             <a
               href="/dashboard/wallet"
               className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] py-2.5 text-center rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1677FF] text-xs font-bold mt-2 border border-blue-200/60 dark:border-blue-900/50"

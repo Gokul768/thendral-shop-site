@@ -3,7 +3,6 @@
 import { useState, useMemo } from "react";
 import {
   ONLINE_TRACKING_RECORD_ID_REQUIRED_MESSAGE,
-  formatCustomerVisibleRequestId,
   onlineTrackingRecordId,
 } from "@/store/request.store";
 import {
@@ -260,7 +259,7 @@ export default function CustomerDocumentWorkspaceModal({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {request.customerName} • {request.serviceName} • #{formatCustomerVisibleRequestId(request)}
+                {request.customerName} • {request.serviceName}
               </p>
             </div>
           </div>

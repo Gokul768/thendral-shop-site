@@ -27,14 +27,12 @@ function resolveAgreementUrl(path: string | null): string | null {
 }
 
 export default function ShopOperationsPanel() {
-  const { user } = useAuthStore();
-  const {
-    shop,
-    fetchShopByUser,
-    toggleAutoAccept,
-    autoAcceptLoading,
-    loading: shopLoading,
-  } = useShopStore();
+  const user = useAuthStore((s) => s.user);
+  const shop = useShopStore((s) => s.shop);
+  const fetchShopByUser = useShopStore((s) => s.fetchShopByUser);
+  const toggleAutoAccept = useShopStore((s) => s.toggleAutoAccept);
+  const autoAcceptLoading = useShopStore((s) => s.autoAcceptLoading);
+  const shopLoading = useShopStore((s) => s.loading);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const didRefreshAutoAccept = useRef(false);

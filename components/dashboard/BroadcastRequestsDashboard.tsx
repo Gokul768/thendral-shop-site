@@ -2,9 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { ServiceRequest } from "@/types/myrequest";
-import { customerVisibleRequestId, formatCustomerVisibleRequestId } from "@/store/request.store";
+import { customerVisibleRequestId } from "@/store/request.store";
 import { DashboardStatsData } from "@/lib/api";
-import toast from "react-hot-toast";
 import {
   FiRadio,
   FiUploadCloud,
@@ -16,7 +15,6 @@ import {
   FiChevronRight,
   FiChevronDown,
   FiUser,
-  FiCopy,
   FiPower,
   FiAlertCircle,
   FiRefreshCw,
@@ -26,11 +24,19 @@ import {
   FiArrowDown,
   FiArrowUp,
   FiLayers,
+  FiTrendingUp,
 } from "react-icons/fi";
 
 const PAGE_SIZE = 14;
 
-export type HomeSectionType = "broadcast" | "pending" | "online_upload" | "direct_visit";
+export type HomeSectionType =
+  | "broadcast"
+  | "online_pending"
+  | "direct_visit_pending"
+  | "earnings"
+  | "pending"
+  | "online_upload"
+  | "direct_visit";
 export type StatusFilterType = "pending" | "all";
 export type SortOrderType = "newest" | "oldest";
 
@@ -39,6 +45,8 @@ interface BroadcastRequestsDashboardProps {
   broadcastRequests?: ServiceRequest[];
   acceptedRequests?: ServiceRequest[];
   dashboardStats?: DashboardStatsData | null;
+  statsLoading?: boolean;
+  todayEarnings?: number | null;
   shopName?: string;
   isOnline: boolean;
   onToggleOnline: () => Promise<void> | void;
@@ -62,7 +70,9 @@ export default function BroadcastRequestsDashboard({
   requests,
   broadcastRequests,
   acceptedRequests = [],
-  dashboardStats: _dashboardStats = null,
+  dashboardStats = null,
+  statsLoading = false,
+  todayEarnings = null,
   isOnline,
   onToggleOnline,
   toggleLoading = false,
@@ -80,7 +90,6 @@ export default function BroadcastRequestsDashboard({
   activeOrdersCount = null,
   capacityLimit = null,
 }: BroadcastRequestsDashboardProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
 
   // Active Section / Tab (Four Orders Sections)
@@ -108,7 +117,7 @@ export default function BroadcastRequestsDashboard({
   const isUnclaimedOnlineBroadcast = (r: ServiceRequest): boolean => {
     return (
       (r.deliveryMode === "online_upload" || r.deliveryMode === "doorstep_delivery") &&
-      (r.status === "upcoming" || r.status === "pending") &&
+      r.status === "upcoming" &&
       !r.trackingRecordId &&
       Boolean(r.queueId)
     );
@@ -120,7 +129,65 @@ export default function BroadcastRequestsDashboard({
     return true;
   };
 
-  // Section 2: Pending Orders (All accepted/claimed orders not completed, including Online Upload and Direct Visit)
+  // Section 2: Pending Online Orders (All accepted Online Upload & Doorstep orders not completed)
+  const pendingOnlineOrders = useMemo(() => {
+    return acceptedRequests.filter((r) => {
+      if (r.deliveryMode !== "online_upload" && r.deliveryMode !== "doorstep_delivery") {
+        return false;
+      }
+      if (!isAcceptedOrder(r)) return false;
+      if (r.status === "completed" || r.status === "rejected" || (r.status as string) === "cancelled") {
+        return false;
+      }
+      return true;
+    });
+  }, [acceptedRequests]);
+
+  // Section 3: Pending Walk-in Orders (All accepted Direct Visit orders not completed)
+  const pendingDirectVisitOrders = useMemo(() => {
+    return acceptedRequests.filter((r) => {
+      if (r.deliveryMode !== "direct_visit") return false;
+      if (!isAcceptedOrder(r)) return false;
+      if (r.status === "completed" || r.status === "rejected" || (r.status as string) === "cancelled") {
+        return false;
+      }
+      return true;
+    });
+  }, [acceptedRequests]);
+
+  // Section 4: Completed Orders and Today's Completed Orders for Earnings
+  const completedOrders = useMemo(() => {
+    return acceptedRequests.filter((r) => r.status === "completed");
+  }, [acceptedRequests]);
+
+  const todayCompletedOrders = useMemo(() => {
+    const now = new Date();
+    return acceptedRequests.filter((r) => {
+      if (r.status !== "completed") return false;
+      const dateStr = r.createdAt || r.requestedDate;
+      if (!dateStr) return false;
+      const d = new Date(dateStr);
+      return (
+        !isNaN(d.getTime()) &&
+        d.getFullYear() === now.getFullYear() &&
+        d.getMonth() === now.getMonth() &&
+        d.getDate() === now.getDate()
+      );
+    });
+  }, [acceptedRequests]);
+
+  const todayCompletedEarnings = useMemo(() => {
+    return todayCompletedOrders.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+  }, [todayCompletedOrders]);
+
+  const todayEarningsDisplay = useMemo(() => {
+    if (typeof todayEarnings === "number" && Number.isFinite(todayEarnings) && todayEarnings >= 0) {
+      return todayEarnings;
+    }
+    return todayCompletedEarnings;
+  }, [todayEarnings, todayCompletedEarnings]);
+
+  // General pending orders (fallback)
   const pendingOrders = useMemo(() => {
     return acceptedRequests.filter((r) => {
       if (!isAcceptedOrder(r)) return false;
@@ -131,7 +198,7 @@ export default function BroadcastRequestsDashboard({
     });
   }, [acceptedRequests]);
 
-  // Section 3: Online Upload Orders (All accepted Online Upload orders, including pending ones)
+  // Total Online Upload Orders
   const onlineUploadOrders = useMemo(() => {
     return acceptedRequests.filter((r) => {
       if (r.deliveryMode !== "online_upload" && r.deliveryMode !== "doorstep_delivery") {
@@ -142,7 +209,7 @@ export default function BroadcastRequestsDashboard({
     });
   }, [acceptedRequests]);
 
-  // Section 4: Direct Visit Orders (All accepted Direct Visit orders, including pending ones)
+  // Total Direct Visit Orders
   const directVisitOrders = useMemo(() => {
     return acceptedRequests.filter((r) => {
       if (r.deliveryMode !== "direct_visit") return false;
@@ -156,6 +223,12 @@ export default function BroadcastRequestsDashboard({
     switch (activeSection) {
       case "broadcast":
         return broadcastOrders;
+      case "online_pending":
+        return pendingOnlineOrders;
+      case "direct_visit_pending":
+        return pendingDirectVisitOrders;
+      case "earnings":
+        return todayCompletedOrders.length > 0 ? todayCompletedOrders : completedOrders;
       case "pending":
         return pendingOrders;
       case "online_upload":
@@ -165,48 +238,198 @@ export default function BroadcastRequestsDashboard({
       default:
         return broadcastOrders;
     }
-  }, [activeSection, broadcastOrders, pendingOrders, onlineUploadOrders, directVisitOrders]);
+  }, [
+    activeSection,
+    broadcastOrders,
+    pendingOnlineOrders,
+    pendingDirectVisitOrders,
+    todayCompletedOrders,
+    completedOrders,
+    pendingOrders,
+    onlineUploadOrders,
+    directVisitOrders,
+  ]);
 
-  // Section-specific counts for the 4 navigation tabs
+  // Safely parse an integer count from API status_counts or return null
+  const getSafeApiCount = (val: unknown): number | null => {
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+      return Math.floor(val);
+    }
+    if (typeof val === "string") {
+      const parsed = parseInt(val, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+    return null;
+  };
+
+  const statusCounts = dashboardStats?.status_counts;
+  const apiPendingCount = getSafeApiCount(statusCounts?.pending);
+  const apiActiveCount = getSafeApiCount(
+    statusCounts?.active ?? (statusCounts as Record<string, unknown> | undefined)?.in_progress
+  );
+  const apiAppliedCount = getSafeApiCount(statusCounts?.applied);
+  const _apiCompletedCount = getSafeApiCount(statusCounts?.completed);
+
+  // Section-specific counts for the 4 navigation tabs (KPI cards)
   const sectionCounts = useMemo(() => {
+    // Card 1: Broadcast requests from available pool API count, fallback to local broadcastOrders.length
+    const broadcastCount =
+      typeof poolOrderCount === "number" && Number.isFinite(poolOrderCount) && poolOrderCount >= 0
+        ? poolOrderCount
+        : broadcastOrders.length;
+
+    // Card 2: Pending Online Orders count
+    const onlinePendingCount = pendingOnlineOrders.length;
+
+    // Card 3: Pending Direct Visit Orders count
+    const directVisitPendingCount = pendingDirectVisitOrders.length;
+
+    // Card 4: Today's Earnings
+    const earnings = todayEarningsDisplay;
+
+    // Fallbacks
+    const pendingCount = apiPendingCount !== null ? apiPendingCount : pendingOrders.length;
+    const onlineUploadCount = onlineUploadOrders.length;
+    const directVisitCount = directVisitOrders.length;
+
     return {
-      broadcast: typeof poolOrderCount === "number" ? poolOrderCount : broadcastOrders.length,
-      pending: pendingOrders.length,
-      online_upload: onlineUploadOrders.length,
-      direct_visit: directVisitOrders.length,
+      broadcast: broadcastCount,
+      online_pending: onlinePendingCount,
+      direct_visit_pending: directVisitPendingCount,
+      earnings: earnings,
+      pending: pendingCount,
+      online_upload: onlineUploadCount,
+      direct_visit: directVisitCount,
     };
-  }, [poolOrderCount, broadcastOrders.length, pendingOrders.length, onlineUploadOrders.length, directVisitOrders.length]);
+  }, [
+    poolOrderCount,
+    broadcastOrders.length,
+    pendingOnlineOrders.length,
+    pendingDirectVisitOrders.length,
+    todayEarningsDisplay,
+    apiPendingCount,
+    pendingOrders.length,
+    onlineUploadOrders.length,
+    directVisitOrders.length,
+  ]);
+
+  // Tab badges for status filter controls ("Pending" vs "All")
+  const { pendingFilterBadgeCount, allFilterBadgeCount } = useMemo(() => {
+    if (activeSection === "broadcast") {
+      const count = sectionCounts.broadcast;
+      return { pendingFilterBadgeCount: count, allFilterBadgeCount: count };
+    }
+
+    if (activeSection === "online_pending" || activeSection === "online_upload") {
+      return {
+        pendingFilterBadgeCount: pendingOnlineOrders.length,
+        allFilterBadgeCount: onlineUploadOrders.length,
+      };
+    }
+
+    if (activeSection === "direct_visit_pending" || activeSection === "direct_visit") {
+      return {
+        pendingFilterBadgeCount: pendingDirectVisitOrders.length,
+        allFilterBadgeCount: directVisitOrders.length,
+      };
+    }
+
+    if (activeSection === "earnings") {
+      return {
+        pendingFilterBadgeCount: todayCompletedOrders.length,
+        allFilterBadgeCount: completedOrders.length,
+      };
+    }
+
+    if (activeSection === "pending") {
+      const pendingCount = apiPendingCount !== null ? apiPendingCount : pendingOrders.length;
+      const totalPending =
+        apiPendingCount !== null
+          ? apiPendingCount + (apiActiveCount ?? 0) + (apiAppliedCount ?? 0)
+          : pendingOrders.length;
+      return {
+        pendingFilterBadgeCount: pendingCount,
+        allFilterBadgeCount: Math.max(totalPending, pendingOrders.length),
+      };
+    }
+
+    return {
+      pendingFilterBadgeCount: 0,
+      allFilterBadgeCount: 0,
+    };
+  }, [
+    activeSection,
+    sectionCounts.broadcast,
+    pendingOnlineOrders.length,
+    onlineUploadOrders.length,
+    pendingDirectVisitOrders.length,
+    directVisitOrders.length,
+    todayCompletedOrders.length,
+    completedOrders.length,
+    apiPendingCount,
+    apiActiveCount,
+    apiAppliedCount,
+    pendingOrders.length,
+  ]);
 
   // Display names for header and badges
   const sectionDisplayName = useMemo(() => {
     switch (activeSection) {
       case "broadcast":
-        return "Broadcast Requests";
+        return "Unclaimed Broadcast";
+      case "online_pending":
+      case "online_upload":
+        return "Pending Online Orders";
+      case "direct_visit_pending":
+      case "direct_visit":
+        return "Pending Walk-in Orders";
+      case "earnings":
+        return "Today's Earnings";
       case "pending":
         return "Pending Orders";
-      case "online_upload":
-        return "Online Upload Orders";
-      case "direct_visit":
-        return "Direct Visit Orders";
+      default:
+        return "Broadcast Requests";
     }
   }, [activeSection]);
 
   const sectionMetaTitle = useMemo(() => {
     switch (activeSection) {
       case "broadcast":
-        return "AVAILABLE BROADCAST REQUESTS";
+        return "UNCLAIMED BROADCAST REQUESTS";
+      case "online_pending":
+      case "online_upload":
+        return "PENDING ONLINE UPLOAD ORDERS";
+      case "direct_visit_pending":
+      case "direct_visit":
+        return "PENDING WALK-IN (DIRECT VISIT) ORDERS";
+      case "earnings":
+        return "TODAY'S COMPLETED ORDERS & EARNINGS";
       case "pending":
         return "ACTIVE PENDING ORDERS";
-      case "online_upload":
-        return "ACCEPTED ONLINE UPLOAD ORDERS";
-      case "direct_visit":
-        return "ACCEPTED DIRECT VISIT ORDERS";
+      default:
+        return "AVAILABLE REQUESTS";
     }
   }, [activeSection]);
 
   // Base pool factoring in toolbar statusFilter ("pending" vs "all")
   const basePool = useMemo(() => {
-    if (activeSection === "broadcast" || activeSection === "pending") {
+    if (activeSection === "broadcast") {
+      return activeSectionOrders;
+    }
+    if (activeSection === "online_pending" || activeSection === "online_upload") {
+      return statusFilter === "pending" ? pendingOnlineOrders : onlineUploadOrders;
+    }
+    if (activeSection === "direct_visit_pending" || activeSection === "direct_visit") {
+      return statusFilter === "pending" ? pendingDirectVisitOrders : directVisitOrders;
+    }
+    if (activeSection === "earnings") {
+      return statusFilter === "pending"
+        ? todayCompletedOrders.length > 0
+          ? todayCompletedOrders
+          : completedOrders
+        : completedOrders;
+    }
+    if (activeSection === "pending") {
       return activeSectionOrders;
     }
     if (statusFilter === "pending") {
@@ -215,7 +438,17 @@ export default function BroadcastRequestsDashboard({
       );
     }
     return activeSectionOrders;
-  }, [activeSection, activeSectionOrders, statusFilter]);
+  }, [
+    activeSection,
+    activeSectionOrders,
+    statusFilter,
+    pendingOnlineOrders,
+    onlineUploadOrders,
+    pendingDirectVisitOrders,
+    directVisitOrders,
+    todayCompletedOrders,
+    completedOrders,
+  ]);
 
   // Filtered and Sorted Request Stream
   const filteredAndSortedRequests = useMemo(() => {
@@ -274,16 +507,9 @@ export default function BroadcastRequestsDashboard({
     setVisibleCount(PAGE_SIZE);
   };
 
-  const handleCopyId = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    navigator.clipboard.writeText(id);
-    setCopiedId(id);
-    toast.success(`Copied request ID: #${id.slice(0, 8)}`);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
-
   const handleQuickAccept = async (requestId: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (acceptingId) return;
     setAcceptingId(requestId);
     try {
       await onAcceptRequest(requestId);
@@ -295,39 +521,11 @@ export default function BroadcastRequestsDashboard({
   return (
     <section
       aria-label="Customer Requests"
-      className="max-md:flex-1 max-md:min-h-0 max-md:flex max-md:flex-col max-md:overflow-hidden space-y-2.5 sm:space-y-3 md:block md:space-y-4"
+      className="space-y-2.5 sm:space-y-3 md:space-y-4"
     >
       {/* ─────────────────────────────────────────────────────────────
-          1. SECTION HEADER (MOBILE STITCH & DESKTOP DUAL VIEW)
+          1. SECTION HEADER (DESKTOP DUAL VIEW)
       ───────────────────────────────────────────────────────────── */}
-      {/* MOBILE HEADER (Matches Stitch Reference) */}
-      <div className="shrink-0 flex sm:hidden flex-col gap-1 pb-1">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold tracking-tight text-[#1E293B] dark:text-white">
-              Customer Requests
-            </h2>
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-[#EBF3FF] text-[#1677FF] dark:bg-blue-950/60 dark:text-blue-300">
-              {sectionCounts[activeSection] > 0 ? `${sectionCounts[activeSection]} Orders` : `0 Orders`}
-            </span>
-          </div>
-          {onRefresh && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={refreshing || loading}
-              title="Refresh requests"
-              className="w-9 h-9 rounded-full border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 flex items-center justify-center text-slate-600 dark:text-slate-300 shadow-2xs hover:bg-slate-50 transition-colors cursor-pointer shrink-0 disabled:opacity-50 active:scale-95"
-            >
-              <FiRefreshCw className={`w-4 h-4 ${refreshing || loading ? "animate-spin text-[#1677FF]" : ""}`} />
-            </button>
-          )}
-        </div>
-        <p className="text-xs text-[#64748B] dark:text-slate-400">
-          Review and process citizen bookings across four operations sections
-        </p>
-      </div>
-
       {/* DESKTOP HEADER (Reference Design) */}
       <div className="shrink-0 hidden sm:flex sm:flex-row sm:items-start sm:justify-between gap-3 pb-0.5">
         <div className="space-y-1">
@@ -338,7 +536,11 @@ export default function BroadcastRequestsDashboard({
 
             {/* Total available request count badge */}
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-bold bg-white text-slate-700 border border-slate-200/90 shadow-2xs dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700">
-              {sectionCounts[activeSection].toLocaleString("en-IN")} in {sectionDisplayName}
+              {activeSection === "earnings" ? (
+                `₹${sectionCounts.earnings.toLocaleString("en-IN")} Today (${todayCompletedOrders.length} Completed)`
+              ) : (
+                `${(sectionCounts[activeSection] ?? 0).toLocaleString("en-IN")} in ${sectionDisplayName}`
+              )}
             </span>
 
             {/* Restrained live status indicator (Reference Design: light-green pill with dot) */}
@@ -354,7 +556,7 @@ export default function BroadcastRequestsDashboard({
             )}
           </div>
           <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 max-w-2xl leading-relaxed">
-            Review and process citizen service requests across Broadcasts, Pending Orders, Online Upload, and Direct Visits.
+            Review and process citizen service requests across Broadcasts, Online Pending, Walk-in Pending, and Today's Earnings.
           </p>
         </div>
 
@@ -377,136 +579,140 @@ export default function BroadcastRequestsDashboard({
       {/* ─────────────────────────────────────────────────────────────
           2. FOUR ORDER SECTIONS (2x2 on Mobile, 4-col on Desktop)
       ───────────────────────────────────────────────────────────── */}
-      <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-        {/* Section 1: Broadcast Requests (Thendral Blue) */}
+      <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+        {/* Section 1: Unclaimed Broadcast Requests (Thendral Blue) */}
         <button
           type="button"
           onClick={() => {
             setActiveSection("broadcast");
             setVisibleCount(PAGE_SIZE);
           }}
-          className={`flex flex-col justify-between p-3 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
+          className={`flex flex-col justify-between p-2.5 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.97] min-h-[86px] sm:min-h-[96px] ${
             activeSection === "broadcast"
               ? "border-[#1677FF] bg-[#F0F5FF]/80 dark:bg-blue-950/50 ring-2 ring-[#1677FF]/20 shadow-xs"
               : "border-blue-100/80 bg-white hover:border-[#1677FF]/50 hover:bg-blue-50/20 dark:border-slate-800 dark:bg-slate-900 shadow-2xs"
           }`}
         >
           {/* Top row: Label + Icon */}
-          <div className="flex items-center justify-between w-full">
-            <span className="text-[11px] font-bold text-blue-900/80 dark:text-blue-300 uppercase tracking-wider truncate">
-              BROADCAST REQUESTS
+          <div className="flex items-center justify-between w-full min-w-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-blue-900/80 dark:text-blue-300 uppercase tracking-wider truncate mr-1">
+              UNCLAIMED BROADCAST
             </span>
-            <div className="h-7 w-7 rounded-lg bg-[#F0F5FF] dark:bg-blue-950/60 border border-blue-200/60 dark:border-blue-800/60 flex items-center justify-center text-[#1677FF] shrink-0">
+            <div className="h-6.5 w-6.5 sm:h-7 sm:w-7 rounded-lg bg-[#F0F5FF] dark:bg-blue-950/60 border border-blue-200/60 dark:border-blue-800/60 flex items-center justify-center text-[#1677FF] shrink-0">
               <FiRadio className="w-3.5 h-3.5" />
             </div>
           </div>
           {/* Middle: Big count */}
-          <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums block mt-2 sm:mt-1">
+          <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums block mt-1.5 sm:mt-1 truncate">
             {sectionCounts.broadcast.toLocaleString("en-IN")}
           </span>
           {/* Bottom on Desktop: Pill badge */}
           <div className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-blue-50 text-[#1677FF] border border-blue-100/90 dark:bg-blue-950/40 dark:text-blue-300 text-[10px] font-semibold mt-2 self-start">
             <span className="w-1.5 h-1.5 rounded-full bg-[#1677FF]" />
-            <span>Available pool</span>
+            <span>Unclaimed now</span>
           </div>
         </button>
 
-        {/* Section 2: Pending Orders (Refined Muted Amber/Gold Theme) */}
+        {/* Section 2: Online Orders Pending (Consistent Refined Violet Theme) */}
         <button
           type="button"
           onClick={() => {
-            setActiveSection("pending");
+            setActiveSection("online_pending");
             setVisibleCount(PAGE_SIZE);
           }}
-          className={`flex flex-col justify-between p-3 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
-            activeSection === "pending"
-              ? "border-amber-300 bg-amber-50/50 dark:border-amber-700/60 dark:bg-amber-950/30 ring-2 ring-amber-300/40 shadow-xs"
-              : "border-amber-100/80 bg-white hover:border-amber-300 hover:bg-amber-50/20 dark:border-slate-800 dark:bg-slate-900 shadow-2xs"
-          }`}
-        >
-          {/* Top row: Label + Icon */}
-          <div className="flex items-center justify-between w-full">
-            <span className="text-[11px] font-bold text-amber-900/80 dark:text-amber-300 uppercase tracking-wider truncate">
-              PENDING ORDERS
-            </span>
-            <div className="h-7 w-7 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200/60 dark:border-amber-800/60 flex items-center justify-center shrink-0">
-              <FiClock className="w-3.5 h-3.5" />
-            </div>
-          </div>
-          {/* Middle: Big count */}
-          <span className="text-xl sm:text-2xl font-black text-amber-700/90 dark:text-amber-400 tabular-nums block mt-2 sm:mt-1">
-            {sectionCounts.pending.toLocaleString("en-IN")}
-          </span>
-          {/* Bottom on Desktop: Pill badge */}
-          <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800/90 border border-amber-200/70 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60 text-[10px] font-medium mt-2 self-start">
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-            <span>Needs action</span>
-          </div>
-        </button>
-
-        {/* Section 3: Online Upload Orders (Consistent Refined Violet Theme) */}
-        <button
-          type="button"
-          onClick={() => {
-            setActiveSection("online_upload");
-            setVisibleCount(PAGE_SIZE);
-          }}
-          className={`flex flex-col justify-between p-3 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
-            activeSection === "online_upload"
+          className={`flex flex-col justify-between p-2.5 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.97] min-h-[86px] sm:min-h-[96px] ${
+            activeSection === "online_pending" || activeSection === "online_upload"
               ? "border-violet-400 bg-violet-50/50 dark:border-violet-700/60 dark:bg-violet-950/30 ring-2 ring-violet-400/30 shadow-xs"
               : "border-violet-100/80 bg-white hover:border-violet-300 hover:bg-violet-50/20 dark:border-slate-800 dark:bg-slate-900 shadow-2xs"
           }`}
         >
           {/* Top row: Label + Icon */}
-          <div className="flex items-center justify-between w-full">
-            <span className="text-[11px] font-bold text-violet-900/80 dark:text-violet-300 uppercase tracking-wider truncate">
-              ONLINE UPLOAD
+          <div className="flex items-center justify-between w-full min-w-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-violet-900/80 dark:text-violet-300 uppercase tracking-wider truncate mr-1">
+              ONLINE PENDING
             </span>
-            <div className="h-7 w-7 rounded-lg bg-violet-50 dark:bg-violet-950/50 text-violet-600 dark:text-violet-400 border border-violet-200/70 dark:border-violet-800/60 flex items-center justify-center shrink-0">
+            <div className="h-6.5 w-6.5 sm:h-7 sm:w-7 rounded-lg bg-violet-50 dark:bg-violet-950/50 text-violet-600 dark:text-violet-400 border border-violet-200/70 dark:border-violet-800/60 flex items-center justify-center shrink-0">
               <FiUploadCloud className="w-3.5 h-3.5" />
             </div>
           </div>
           {/* Middle: Big count */}
-          <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums block mt-2 sm:mt-1">
-            {sectionCounts.online_upload.toLocaleString("en-IN")}
+          <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums block mt-1.5 sm:mt-1 truncate">
+            {sectionCounts.online_pending.toLocaleString("en-IN")}
           </span>
           {/* Bottom on Desktop: Pill badge */}
           <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-violet-50 text-violet-700 border border-violet-200/70 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800/60 text-[10px] font-medium mt-2 self-start">
             <span className="w-1.5 h-1.5 rounded-full bg-violet-500" />
-            <span>Digital orders</span>
+            <span>Digital pending</span>
           </div>
         </button>
 
-        {/* Section 4: Direct Visit Orders (Consistent Refined Emerald Green Theme) */}
+        {/* Section 3: Walk-in Orders Pending (Consistent Refined Emerald Green Theme) */}
         <button
           type="button"
           onClick={() => {
-            setActiveSection("direct_visit");
+            setActiveSection("direct_visit_pending");
             setVisibleCount(PAGE_SIZE);
           }}
-          className={`flex flex-col justify-between p-3 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
-            activeSection === "direct_visit"
+          className={`flex flex-col justify-between p-2.5 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.97] min-h-[86px] sm:min-h-[96px] ${
+            activeSection === "direct_visit_pending" || activeSection === "direct_visit"
               ? "border-emerald-400 bg-emerald-50/50 dark:border-emerald-700/60 dark:bg-emerald-950/30 ring-2 ring-emerald-400/30 shadow-xs"
               : "border-emerald-100/80 bg-white hover:border-emerald-300 hover:bg-emerald-50/20 dark:border-slate-800 dark:bg-slate-900 shadow-2xs"
           }`}
         >
           {/* Top row: Label + Icon */}
-          <div className="flex items-center justify-between w-full">
-            <span className="text-[11px] font-bold text-emerald-900/80 dark:text-emerald-300 uppercase tracking-wider truncate">
-              DIRECT VISIT
+          <div className="flex items-center justify-between w-full min-w-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-emerald-900/80 dark:text-emerald-300 uppercase tracking-wider truncate mr-1">
+              WALK-IN PENDING
             </span>
-            <div className="h-7 w-7 rounded-lg bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/70 dark:bg-emerald-950/50 dark:text-emerald-300 flex items-center justify-center shrink-0">
+            <div className="h-6.5 w-6.5 sm:h-7 sm:w-7 rounded-lg bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/70 dark:bg-emerald-950/50 dark:text-emerald-300 flex items-center justify-center shrink-0">
               <FiMapPin className="w-3.5 h-3.5" />
             </div>
           </div>
           {/* Middle: Big count */}
-          <span className="text-xl sm:text-2xl font-black text-emerald-800 dark:text-emerald-300 tabular-nums block mt-2 sm:mt-1">
-            {sectionCounts.direct_visit.toLocaleString("en-IN")}
+          <span className="text-xl sm:text-2xl font-black text-emerald-800 dark:text-emerald-300 tabular-nums block mt-1.5 sm:mt-1 truncate">
+            {sectionCounts.direct_visit_pending.toLocaleString("en-IN")}
           </span>
           {/* Bottom on Desktop: Pill badge */}
           <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60 text-[10px] font-semibold mt-2 self-start">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-            <span>Counter orders</span>
+            <span>Counter queue</span>
+          </div>
+        </button>
+
+        {/* Section 4: Today's Earnings (Refined Muted Amber/Gold Theme) */}
+        <button
+          type="button"
+          onClick={() => {
+            setActiveSection("earnings");
+            setVisibleCount(PAGE_SIZE);
+          }}
+          className={`flex flex-col justify-between p-2.5 sm:p-4 rounded-2xl border text-left cursor-pointer transition-all active:scale-[0.97] min-h-[86px] sm:min-h-[96px] ${
+            activeSection === "earnings"
+              ? "border-amber-300 bg-amber-50/50 dark:border-amber-700/60 dark:bg-amber-950/30 ring-2 ring-amber-300/40 shadow-xs"
+              : "border-amber-100/80 bg-white hover:border-amber-300 hover:bg-amber-50/20 dark:border-slate-800 dark:bg-slate-900 shadow-2xs"
+          }`}
+        >
+          {/* Top row: Label + Icon */}
+          <div className="flex items-center justify-between w-full min-w-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-amber-900/80 dark:text-amber-300 uppercase tracking-wider truncate mr-1">
+              TODAY&apos;S EARNINGS
+            </span>
+            <div className="h-6.5 w-6.5 sm:h-7 sm:w-7 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200/60 dark:border-amber-800/60 flex items-center justify-center shrink-0">
+              <FiTrendingUp className="w-3.5 h-3.5" />
+            </div>
+          </div>
+          {/* Middle: Big count */}
+          <span className="text-lg sm:text-2xl font-black text-amber-700/90 dark:text-amber-400 tabular-nums block mt-1.5 sm:mt-1 truncate">
+            ₹{sectionCounts.earnings.toLocaleString("en-IN")}
+          </span>
+          {/* Bottom on Desktop: Pill badge */}
+          <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800/90 border border-amber-200/70 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60 text-[10px] font-medium mt-2 self-start">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+            <span>
+              {todayCompletedOrders.length > 0
+                ? `${todayCompletedOrders.length} completed today`
+                : "Earned today"}
+            </span>
           </div>
         </button>
       </div>
@@ -515,7 +721,7 @@ export default function BroadcastRequestsDashboard({
           3. SEARCH & CONTROLS (MOBILE STITCH & DESKTOP DUAL VIEW)
       ───────────────────────────────────────────────────────────── */}
       {/* MOBILE SEARCH & CONTROLS (Matches Stitch Design) */}
-      <div className="shrink-0 flex sm:hidden flex-col gap-2.5">
+      <div className="shrink-0 flex sm:hidden flex-col gap-2">
         {/* Full-width Search Input */}
         <div className="relative w-full">
           <FiSearch className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
@@ -527,7 +733,7 @@ export default function BroadcastRequestsDashboard({
               setVisibleCount(PAGE_SIZE);
             }}
             placeholder="Search by Request ID, customer, service..."
-            className="w-full pl-10 pr-9 py-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:border-[#1677FF] shadow-2xs transition-colors"
+            className="w-full h-10 pl-10 pr-9 text-xs sm:text-sm bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-hidden focus:border-[#1677FF] focus:ring-2 focus:ring-[#1677FF]/20 shadow-2xs transition-all"
           />
           {searchQuery && (
             <button
@@ -553,14 +759,23 @@ export default function BroadcastRequestsDashboard({
                 setStatusFilter((prev) => (prev === "pending" ? "all" : "pending"));
                 setVisibleCount(PAGE_SIZE);
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold cursor-pointer transition-colors min-h-[34px] active:scale-95 ${
                 statusFilter === "pending"
-                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                  ? "border-[#1677FF] bg-[#1677FF] text-white dark:bg-[#1677FF] dark:text-white dark:border-[#1677FF] font-bold"
                   : "border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
               }`}
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${statusFilter === "pending" ? "bg-amber-500" : "bg-slate-400"}`} />
+              <span className={`w-1.5 h-1.5 rounded-full ${statusFilter === "pending" ? "bg-white" : "bg-slate-400"}`} />
               <span>Pending</span>
+              <span
+                className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                  statusFilter === "pending"
+                    ? "bg-white/25 text-white"
+                    : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                }`}
+              >
+                {pendingFilterBadgeCount}
+              </span>
             </button>
 
             {/* Sort Chip: Newest / Oldest */}
@@ -570,7 +785,7 @@ export default function BroadcastRequestsDashboard({
                 setSortOrder((prev) => (prev === "newest" ? "oldest" : "newest"));
                 setVisibleCount(PAGE_SIZE);
               }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 active:scale-95 transition-all"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 active:scale-95 transition-all min-h-[34px]"
             >
               <span>{sortOrder === "newest" ? "Newest" : "Oldest"}</span>
               <FiChevronDown className="w-3.5 h-3.5 text-slate-500" />
@@ -581,7 +796,7 @@ export default function BroadcastRequestsDashboard({
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="text-xs font-semibold text-[#1677FF] hover:underline px-1 py-1 cursor-pointer active:scale-95 transition-all"
+                className="text-xs font-semibold text-[#1677FF] hover:underline px-1.5 py-1 cursor-pointer active:scale-95 transition-all min-h-[34px] inline-flex items-center"
               >
                 Reset
               </button>
@@ -594,7 +809,7 @@ export default function BroadcastRequestsDashboard({
               type="button"
               onClick={onRefresh}
               disabled={refreshing || loading}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 active:scale-95 transition-all shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 active:scale-95 transition-all shrink-0 disabled:opacity-50 min-h-[34px]"
             >
               <FiRefreshCw className={`w-3 h-3 ${refreshing || loading ? "animate-spin text-[#1677FF]" : ""}`} />
               <span>Refresh</span>
@@ -642,13 +857,22 @@ export default function BroadcastRequestsDashboard({
                 setStatusFilter("pending");
                 setVisibleCount(PAGE_SIZE);
               }}
-              className={`px-3.5 py-1.5 rounded-lg cursor-pointer transition-all ${
+              className={`px-3.5 py-1.5 rounded-lg cursor-pointer transition-all inline-flex items-center gap-1.5 ${
                 statusFilter === "pending"
                   ? "bg-[#1677FF] text-white font-bold shadow-xs"
                   : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
               }`}
             >
-              Pending
+              <span>Pending</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                  statusFilter === "pending"
+                    ? "bg-white/25 text-white"
+                    : "bg-slate-200/90 text-slate-700 dark:bg-slate-700 dark:text-slate-300"
+                }`}
+              >
+                {pendingFilterBadgeCount}
+              </span>
             </button>
             <button
               type="button"
@@ -656,13 +880,22 @@ export default function BroadcastRequestsDashboard({
                 setStatusFilter("all");
                 setVisibleCount(PAGE_SIZE);
               }}
-              className={`px-3.5 py-1.5 rounded-lg cursor-pointer transition-all ${
+              className={`px-3.5 py-1.5 rounded-lg cursor-pointer transition-all inline-flex items-center gap-1.5 ${
                 statusFilter === "all"
                   ? "bg-[#1677FF] text-white font-bold shadow-xs"
                   : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
               }`}
             >
-              All
+              <span>All</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                  statusFilter === "all"
+                    ? "bg-white/25 text-white"
+                    : "bg-slate-200/90 text-slate-700 dark:bg-slate-700 dark:text-slate-300"
+                }`}
+              >
+                {allFilterBadgeCount}
+              </span>
             </button>
           </div>
 
@@ -705,9 +938,9 @@ export default function BroadcastRequestsDashboard({
       </div>
 
       {/* ─────────────────────────────────────────────────────────────
-          5. INDEPENDENT SCROLLING REQUEST CARDS CONTAINER
+          5. REQUEST CARDS CONTAINER
       ───────────────────────────────────────────────────────────── */}
-      <div className="max-md:flex-1 max-md:min-h-0 max-md:overflow-y-auto max-md:overscroll-contain max-md:pr-0.5 max-md:pb-6 space-y-3 md:space-y-4 md:overflow-visible md:h-auto">
+      <div className="space-y-3 md:space-y-4">
         {loading && basePool.length === 0 ? (
         /* SKELETON LOADING */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -793,20 +1026,24 @@ export default function BroadcastRequestsDashboard({
                 <h3 className="text-sm font-semibold text-[#1E293B] dark:text-white">
                   {activeSection === "broadcast"
                     ? "No new broadcast requests in the available pool"
-                    : activeSection === "pending"
-                      ? "No pending orders at this time"
-                      : activeSection === "online_upload"
-                        ? "No accepted Online Upload orders"
-                        : "No accepted Direct Visit orders"}
+                    : activeSection === "online_pending" || activeSection === "online_upload"
+                      ? "No pending Online Upload orders"
+                      : activeSection === "direct_visit_pending" || activeSection === "direct_visit"
+                        ? "No pending Direct Visit orders"
+                        : activeSection === "earnings"
+                          ? "No completed orders recorded today"
+                          : "No pending orders at this time"}
                 </h3>
                 <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
                   {activeSection === "broadcast"
                     ? "Live requests submitted by citizens in your area will appear here."
-                    : activeSection === "pending"
-                      ? "All accepted customer orders have been processed and completed."
-                      : activeSection === "online_upload"
-                        ? "Claim online upload orders from the Broadcast Requests pool to start processing."
-                        : "Direct walk-in customer requests assigned to your center will appear here."}
+                    : activeSection === "online_pending" || activeSection === "online_upload"
+                      ? "Claim online upload orders from the Broadcast Requests pool to start processing."
+                      : activeSection === "direct_visit_pending" || activeSection === "direct_visit"
+                        ? "Direct walk-in customer requests assigned to your center will appear here."
+                        : activeSection === "earnings"
+                          ? "Completed citizen requests and today's payouts will be listed here."
+                          : "All accepted customer orders have been processed and completed."}
                 </p>
               </div>
               <div className="pt-1">
@@ -854,14 +1091,13 @@ export default function BroadcastRequestsDashboard({
               const docCount = req.documents?.length || 0;
               const isAccepting = acceptingId === req.id;
               const isPending = req.status === "upcoming" || req.status === "pending";
-              const visibleId = customerVisibleRequestId(req);
 
               return (
                 <div key={req.id}>
                   {/* MOBILE CARD (Direct Visit emerald green highlight / Online Upload violet highlight) */}
                   <div
                     onClick={() => onSelectRequest(req.id)}
-                    className={`flex sm:hidden flex-col justify-between rounded-2xl border p-3.5 shadow-2xs hover:border-[#1677FF]/40 active:scale-[0.99] transition-all cursor-pointer gap-2.5 dark:bg-slate-900 ${
+                    className={`flex sm:hidden flex-col justify-between rounded-2xl border p-3.5 shadow-2xs hover:border-[#1677FF]/40 active:scale-[0.99] transition-all cursor-pointer gap-2.5 dark:bg-slate-900 overflow-hidden ${
                       isDirectVisit
                         ? "border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/20 border-l-4 border-l-emerald-500 dark:border-l-emerald-400 hover:border-emerald-300"
                         : "border-slate-200/90 dark:border-slate-800 bg-white border-l-4 border-l-violet-500 dark:border-l-violet-400"
@@ -870,29 +1106,6 @@ export default function BroadcastRequestsDashboard({
                     {/* Top Row: Pills & Fee */}
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
-                        {/* Request ID with copy (Hidden ONLY on Online Upload cards) */}
-                        {!isOnlineUpload && (
-                          visibleId ? (
-                            <button
-                              type="button"
-                              onClick={(e) => handleCopyId(visibleId, e)}
-                              title="Click to copy Request ID"
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 hover:bg-slate-100 active:bg-slate-200 text-slate-700 font-mono text-[11px] font-bold tracking-tight border border-slate-200/60 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 transition-colors"
-                            >
-                              <span>#{formatCustomerVisibleRequestId(req)}</span>
-                              {copiedId === visibleId ? (
-                                <FiCheck className="w-3 h-3 text-[#1677FF]" />
-                              ) : (
-                                <FiCopy className="w-2.5 h-2.5 opacity-60" />
-                              )}
-                            </button>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-50 text-slate-600 font-mono text-[11px] font-bold tracking-tight border border-slate-200/60 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
-                              #—
-                            </span>
-                          )
-                        )}
-
                         {/* Status Pill */}
                         {activeSection === "broadcast" || isPending ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FEF9EE] text-[#D97706] border border-[#FDE68A]/70 dark:bg-amber-950/40 dark:text-amber-300 whitespace-nowrap shrink-0">
@@ -945,12 +1158,12 @@ export default function BroadcastRequestsDashboard({
 
                     {/* Middle Row: Service Name */}
                     <div>
-                      <h3 className="font-bold text-sm sm:text-[15px] text-[#1E293B] dark:text-white leading-snug line-clamp-1">
+                      <h3 className="font-bold text-sm sm:text-[15px] text-[#1E293B] dark:text-white leading-snug line-clamp-2 break-words">
                         {req.serviceName || req.serviceType || "Government E-Sevai Service"}
                       </h3>
 
                       {/* Customer Name & Time */}
-                      <div className="flex items-center gap-3 text-xs text-[#64748B] dark:text-slate-400 mt-1 flex-wrap">
+                      <div className="flex items-center gap-2.5 text-xs text-[#64748B] dark:text-slate-400 mt-1 flex-wrap">
                         <span className="inline-flex items-center gap-1">
                           <FiUser className="w-3 h-3 text-slate-400" />
                           <span className="truncate max-w-[150px]">
@@ -968,7 +1181,7 @@ export default function BroadcastRequestsDashboard({
                     </div>
 
                     {/* Bottom Row: Actions */}
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                       {activeSection === "broadcast" ? (
                         <>
                           <button
@@ -977,17 +1190,24 @@ export default function BroadcastRequestsDashboard({
                               e.stopPropagation();
                               onSelectRequest(req.id);
                             }}
-                            className="text-xs font-semibold text-slate-700 hover:text-[#1677FF] dark:text-slate-300 transition-colors inline-flex items-center gap-0.5 cursor-pointer py-1"
+                            className="inline-flex items-center justify-center gap-1 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all min-h-[40px] active:scale-95 cursor-pointer"
                           >
-                            <span>View Details</span>
+                            <span>Details</span>
                             <FiChevronRight className="w-3.5 h-3.5" />
                           </button>
 
                           <button
                             type="button"
                             onClick={(e) => handleQuickAccept(req.id, e)}
-                            disabled={isAccepting || (!isDirectVisit && canClaim === false)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1677FF] hover:bg-[#1264db] text-white text-xs font-bold transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer min-h-[38px]"
+                            disabled={isAccepting || (!isDirectVisit && (canClaim === false || pendingOnlineOrders.length > 0))}
+                            title={
+                              !isDirectVisit && (canClaim === false || pendingOnlineOrders.length > 0)
+                                ? "This shop cannot claim another online upload order while an active order is in progress"
+                                : isDirectVisit
+                                  ? "Accept Request"
+                                  : "Claim Order"
+                            }
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1677FF] hover:bg-[#1264db] text-white text-xs font-bold transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer min-h-[40px]"
                           >
                             <FiCheck className="w-3.5 h-3.5" />
                             <span>{isDirectVisit ? "Accept Request" : "Claim Order"}</span>
@@ -995,7 +1215,7 @@ export default function BroadcastRequestsDashboard({
                         </>
                       ) : (
                         <>
-                          <span className="text-xs text-slate-400 dark:text-slate-500">
+                          <span className="text-xs text-slate-400 dark:text-slate-500 truncate">
                             {isDirectVisit ? "Citizen scheduled" : "Standard SLA: 24 hrs"}
                           </span>
                           <button
@@ -1004,7 +1224,7 @@ export default function BroadcastRequestsDashboard({
                               e.stopPropagation();
                               onSelectRequest(req.id);
                             }}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1677FF] hover:bg-[#1264db] text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer min-h-[38px]"
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1677FF] hover:bg-[#1264db] text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer min-h-[40px]"
                           >
                             <span>View Details</span>
                             <FiChevronRight className="w-3.5 h-3.5" />
@@ -1069,29 +1289,6 @@ export default function BroadcastRequestsDashboard({
 
                       {/* Line 2: Request ID + Time + Document count + Fee */}
                       <div className="flex items-center gap-4 text-xs text-[#64748B] dark:text-slate-400 flex-wrap">
-                        {/* ID with copy (Hidden ONLY on Online Upload cards) */}
-                        {!isOnlineUpload && (
-                          visibleId ? (
-                            <button
-                              type="button"
-                              onClick={(e) => handleCopyId(visibleId, e)}
-                              title="Click to copy Request ID"
-                              className="font-mono text-xs font-bold text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60"
-                            >
-                              <span>#{formatCustomerVisibleRequestId(req)}</span>
-                              {copiedId === visibleId ? (
-                                <FiCheck className="w-3.5 h-3.5 text-[#1677FF]" />
-                              ) : (
-                                <FiCopy className="w-3 h-3 opacity-60 group-hover:opacity-100" />
-                              )}
-                            </button>
-                          ) : (
-                            <span className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400">
-                              #-
-                            </span>
-                          )
-                        )}
-
                         {/* Timestamp */}
                         {(req.requestedTime || req.requestedDate) && (
                           <span className="inline-flex items-center gap-1.5 font-medium text-slate-500 dark:text-slate-400">
@@ -1136,10 +1333,10 @@ export default function BroadcastRequestsDashboard({
                           <button
                             type="button"
                             onClick={(e) => handleQuickAccept(req.id, e)}
-                            disabled={isAccepting || (!isDirectVisit && canClaim === false)}
+                            disabled={isAccepting || (!isDirectVisit && (canClaim === false || pendingOnlineOrders.length > 0))}
                             title={
-                              !isDirectVisit && canClaim === false
-                                ? "This shop cannot claim another online upload order (can_claim is false)"
+                              !isDirectVisit && (canClaim === false || pendingOnlineOrders.length > 0)
+                                ? "This shop cannot claim another online upload order while an active order is in progress"
                                 : isDirectVisit
                                   ? "Accept Request"
                                   : "Claim online upload order"

@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element */
+
 import React, { useRef } from "react";
 import {
   FiCamera,
@@ -59,7 +61,7 @@ export function ChatComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 28), 120);
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 24), 100);
     el.style.height = `${nextHeight}px`;
   }, [inputText]);
 
@@ -106,18 +108,26 @@ export function ChatComposer({
     }
   };
 
+  const hasTextOrFile = Boolean(inputText.trim() || pendingFile);
+
   return (
-    <div className="relative shrink-0 border-t border-slate-200/80 bg-[#F4F7FB] px-3 py-2 sm:px-4 sm:py-2.5 dark:border-slate-800 dark:bg-slate-900 pb-[max(env(safe-area-inset-bottom,0px),0.5rem)]">
+    <div className="relative shrink-0 border-t border-slate-200/80 bg-[#F4F7FB] px-2.5 py-1.5 sm:px-4 sm:py-2.5 dark:border-slate-800 dark:bg-slate-900 pb-2">
       {/* Pending File Preview Banner */}
       {pendingFile && (
-        <div className="mb-2 flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50/70 p-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+        <div className="mb-1.5 sm:mb-2 flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50/80 p-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
           <div className="flex items-center gap-2 min-w-0">
-            {channel === "admin" ? (
+            {pendingFile.type === "image" && pendingFile.url ? (
+              <img
+                src={pendingFile.url}
+                alt=""
+                className="h-10 w-10 shrink-0 rounded-lg object-cover"
+              />
+            ) : channel === "admin" ? (
               <FiShield className="h-4 w-4 text-[#1677FF] shrink-0" />
             ) : (
               <FiPaperclip className="h-4 w-4 text-[#1677FF] shrink-0" />
             )}
-            <span className="truncate font-medium">{pendingFile.name}</span>
+            <span className="min-w-0 break-all font-medium">{pendingFile.name}</span>
             <span className="text-[10px] text-slate-500 shrink-0">({pendingFile.size})</span>
           </div>
           <button
@@ -136,7 +146,7 @@ export function ChatComposer({
         type="file"
         ref={docInputRef}
         onChange={onSelectLocalFile}
-        accept="application/pdf,.pdf,.doc,.docx,.png,.jpg,.jpeg"
+        accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
         tabIndex={-1}
         aria-hidden="true"
         className="sr-only"
@@ -153,10 +163,36 @@ export function ChatComposer({
         className="sr-only"
       />
 
-      {/* Composer Row – Exactly matches reference image */}
-      <div className="flex items-center gap-2">
-        {/* Rounded Pill Container with Message Input & Inline Actions */}
-        <div className="flex flex-1 items-center rounded-full border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-1.5 shadow-2xs gap-2 min-h-[44px] focus-within:border-[#0E63D8] focus-within:ring-2 focus-within:ring-blue-500/15 transition-all">
+      {/* Composer Row */}
+      <div className="flex items-end gap-1.5 sm:gap-2">
+        {/* Rounded Input Pill */}
+        <div className="flex min-w-0 flex-1 items-end rounded-2xl sm:rounded-full border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 px-2.5 sm:px-3.5 py-1 shadow-2xs gap-1.5 sm:gap-2 min-h-[40px] sm:min-h-[44px] focus-within:border-[#0E63D8] focus-within:ring-2 focus-within:ring-blue-500/15 transition-all">
+          
+          {/* Action Icons (Attachment & Camera) */}
+          <div className="flex items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-300 shrink-0">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => docInputRef.current?.click()}
+              className="flex h-7.5 w-7.5 sm:h-8 sm:w-8 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
+              title="Attach Document / File"
+              aria-label="Attach Document / File"
+            >
+              <FiPaperclip className="h-4.5 w-4.5 sm:h-5 sm:w-5 stroke-[2]" />
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => cameraInputRef.current?.click()}
+              className="flex h-7.5 w-7.5 sm:h-8 sm:w-8 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
+              title="Camera / Select Photo"
+              aria-label="Camera / Select Photo"
+            >
+              <FiCamera className="h-4.5 w-4.5 sm:h-5 sm:w-5 stroke-[2]" />
+            </button>
+          </div>
+
+          {/* Text Area */}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -165,54 +201,34 @@ export function ChatComposer({
             onKeyDown={handleKeyDown}
             disabled={disabled}
             placeholder={placeholder || "Message"}
-            className="flex-1 text-sm bg-transparent outline-none resize-none leading-relaxed no-scrollbar min-h-[22px] max-h-[100px] text-slate-900 dark:text-white placeholder:text-slate-400 py-1"
+            className="min-w-0 flex-1 overflow-y-auto text-[13px] sm:text-sm bg-transparent outline-none resize-none leading-normal no-scrollbar min-h-[24px] max-h-[96px] text-slate-900 dark:text-slate-50 placeholder:text-slate-500 dark:placeholder:text-slate-400 py-1.5 px-1"
           />
 
-          {/* Right Icon Actions inside pill: Paperclip, Camera, Mic */}
-          <div className="flex items-center gap-2.5 sm:gap-3 text-slate-400 dark:text-slate-500 shrink-0 pr-0.5">
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => docInputRef.current?.click()}
-              className="hover:text-slate-700 dark:hover:text-slate-300 transition cursor-pointer p-0.5 disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
-              title="Attach Document"
-              aria-label="Attach Document"
-            >
-              <FiPaperclip className="h-5 w-5 stroke-[2]" />
-            </button>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => cameraInputRef.current?.click()}
-              className="hover:text-slate-700 dark:hover:text-slate-300 transition cursor-pointer p-0.5 disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
-              title="Capture / Select Photo"
-              aria-label="Capture / Select Photo"
-            >
-              <FiCamera className="h-5 w-5 stroke-[2]" />
-            </button>
+          {/* Voice Input (hidden while typing to keep mobile input spacious) */}
+          {!inputText.trim() && (
             <button
               type="button"
               disabled={disabled}
               onClick={handleVoiceInput}
-              className="hover:text-slate-700 dark:hover:text-slate-300 transition cursor-pointer p-0.5 disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
+              className="hidden xs:flex h-7.5 w-7.5 sm:h-8 sm:w-8 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-95 shrink-0"
               title="Voice Message"
               aria-label="Voice Message"
             >
-              <FiMic className="h-5 w-5 stroke-[2]" />
+              <FiMic className="h-4.5 w-4.5 sm:h-5 sm:w-5 stroke-[2]" />
             </button>
-          </div>
+          )}
         </div>
 
-        {/* Circular Vibrant Blue Send Button on the right outside pill */}
+        {/* Circular Send Button */}
         <button
           type="button"
           onClick={onSend}
-          disabled={disabled || (!inputText.trim() && !pendingFile)}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0E63D8] hover:bg-[#0B51B3] text-white shadow-md active:scale-95 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+          disabled={disabled || !hasTextOrFile}
+          className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-full bg-[#0E63D8] hover:bg-[#0B51B3] text-white shadow-md active:scale-95 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-35"
           title="Send Message"
           aria-label="Send Message"
         >
-          <FiSend className="h-5 w-5 translate-x-[1px]" />
+          <FiSend className="h-4.5 w-4.5 sm:h-5 sm:w-5 translate-x-[1px]" />
         </button>
       </div>
     </div>

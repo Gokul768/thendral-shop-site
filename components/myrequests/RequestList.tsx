@@ -22,17 +22,18 @@ interface RequestListProps {
 
 function RequestSkeleton() {
   return (
-    <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 animate-pulse">
+    <div className="relative overflow-hidden p-3.5 sm:p-5 pl-4 sm:pl-5.5 bg-white dark:bg-slate-900 rounded-2xl shadow-2xs border border-slate-200/80 dark:border-slate-800 animate-pulse">
+      <div className="absolute left-0 top-0 bottom-0 w-1 sm:w-1.5 rounded-l-2xl bg-slate-200 dark:bg-slate-700" />
       <div className="flex justify-between items-start mb-4">
         <div className="space-y-2">
-          <div className="h-5 w-32 bg-slate-200 dark:bg-gray-700 rounded" />
-          <div className="h-4 w-20 bg-slate-100 dark:bg-gray-700/50 rounded" />
+          <div className="h-5 w-32 bg-slate-200 dark:bg-slate-700 rounded" />
+          <div className="h-4 w-20 bg-slate-100 dark:bg-slate-800 rounded" />
         </div>
-        <div className="h-6 w-16 bg-slate-200 dark:bg-gray-700 rounded-full" />
+        <div className="h-6 w-16 bg-slate-200 dark:bg-slate-700 rounded-full" />
       </div>
       <div className="space-y-2">
-        <div className="h-4 w-full bg-slate-100 dark:bg-gray-700/50 rounded" />
-        <div className="h-4 w-2/3 bg-slate-100 dark:bg-gray-700/50 rounded" />
+        <div className="h-4 w-full bg-slate-100 dark:bg-slate-800 rounded" />
+        <div className="h-4 w-2/3 bg-slate-100 dark:bg-slate-800 rounded" />
       </div>
     </div>
   );

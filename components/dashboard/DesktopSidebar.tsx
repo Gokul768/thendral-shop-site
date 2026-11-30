@@ -1,17 +1,50 @@
 "use client";
 
+import React, { useState, memo } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { FiHome, FiFileText, FiInbox, FiUser, FiHelpCircle, FiLogOut, FiCreditCard, FiMessageSquare } from "react-icons/fi";
-import { useEffect, useState } from "react";
-import { fetchShopInboxUnread } from "@/lib/api";
 import { useShopStore } from "@/store/shopStore";
 import { useAuthStore } from "@/store/authStore";
 
 interface DesktopSidebarProps {
   handleLogout: () => void | Promise<void>;
+  unread?: number;
 }
 
-export function DesktopSidebar({ handleLogout }: DesktopSidebarProps) {
+const NAVIGATION_ITEMS = [
+  {
+    label: "Home",
+    path: "/dashboard",
+    icon: FiHome,
+  },
+  {
+    label: "News",
+    path: "/dashboard/news",
+    icon: FiFileText,
+  },
+  {
+    label: "My Request",
+    path: "/dashboard/requests",
+    icon: FiInbox,
+  },
+  {
+    label: "Messages",
+    path: "/dashboard/messages",
+    icon: FiMessageSquare,
+  },
+  {
+    label: "Wallet",
+    path: "/dashboard/wallet",
+    icon: FiCreditCard,
+  },
+  {
+    label: "Profile",
+    path: "/dashboard/settings",
+    icon: FiUser,
+  },
+] as const;
+
+export const DesktopSidebar = memo(function DesktopSidebar({ handleLogout, unread = 0 }: DesktopSidebarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -25,69 +58,14 @@ export function DesktopSidebar({ handleLogout }: DesktopSidebarProps) {
       setLoggingOut(false);
     }
   };
-  const { shop } = useShopStore();
-  const { user } = useAuthStore();
+  const shop = useShopStore((s) => s.shop);
+  const user = useAuthStore((s) => s.user);
 
-  const [unread, setUnread] = useState(0);
   const displayName = shop?.name || user?.name || "Shop";
   const initials = (displayName.charAt(0) || "T").toUpperCase() +
     (displayName.split(" ")[1]?.charAt(0) || displayName.charAt(1) || "S").toUpperCase();
 
-  useEffect(() => {
-    if (pathname?.startsWith("/dashboard/messages")) {
-      setUnread(0);
-      return;
-    }
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const response = await fetchShopInboxUnread();
-        const count = Number(response?.data?.unread_count);
-        if (!cancelled && response?.success && Number.isFinite(count)) setUnread(count);
-      } catch {
-        if (!cancelled) setUnread(0);
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 15000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [pathname]);
-
-  const navigationItems = [
-    {
-      label: "Home",
-      path: "/dashboard",
-      icon: FiHome,
-    },
-    {
-      label: "News",
-      path: "/dashboard/news",
-      icon: FiFileText,
-    },
-    {
-      label: "My Request",
-      path: "/dashboard/requests",
-      icon: FiInbox,
-    },
-    {
-      label: "Messages",
-      path: "/dashboard/messages",
-      icon: FiMessageSquare,
-    },
-    {
-      label: "Wallet",
-      path: "/dashboard/wallet",
-      icon: FiCreditCard,
-    },
-    {
-      label: "Profile",
-      path: "/dashboard/settings",
-      icon: FiUser,
-    },
-  ];
+  const navigationItems = NAVIGATION_ITEMS;
 
   return (
     <aside className="hidden lg:flex fixed left-3.5 top-3.5 bottom-3.5 w-[260px] bg-white dark:bg-slate-950 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs z-30 flex-col justify-between overflow-hidden">
@@ -187,4 +165,4 @@ export function DesktopSidebar({ handleLogout }: DesktopSidebarProps) {
       </div>
     </aside>
   );
-}
+});

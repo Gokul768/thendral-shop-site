@@ -10,6 +10,9 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  experimental: {
+    optimizePackageImports: ["react-icons", "lucide-react", "date-fns"],
+  },
   ...(isDev
     ? {
         async rewrites() {

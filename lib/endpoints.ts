@@ -26,6 +26,10 @@ export const ENDPOINTS = {
         AUTO_ACCEPT_TOGGLE: "/shop/auto-accept-toggle",
         UPLOAD_SERVICE_AGREEMENT: (shopId: string) => `/shop/upload-service-agreement/${shopId}`,
         BANK_DETAILS: "/shop/bank-details",
+        WALLET: "/shop/wallet",
+        PAYOUT_REQUEST: "/shop/wallet/payout-request",
+        TOPUP_INITIATE: "/shop/wallet/topup/initiate",
+        TOPUP_CHECK_STATUS: "/shop/wallet/topup/check-status",
     },
 
     REFERRAL: {
@@ -101,13 +105,21 @@ export const ENDPOINTS = {
     ALERT_MESSAGE: {
         LIST: "/alert-message/list",
     },
+    SUPPORT_TICKET: {
+        CREATE: "/v1/support-ticket",
+        MY: "/v1/support-ticket/my",
+        DETAIL: (id: string) => `/v1/support-ticket/${encodeURIComponent(id)}`,
+        REPLY: (id: string) => `/v1/support-ticket/${encodeURIComponent(id)}/reply`,
+        ADMIN_LIST: "/v1/support-ticket/admin/list",
+        UPDATE_STATUS: (id: string) => `/v1/support-ticket/${encodeURIComponent(id)}/status`,
+    },
     SHOP_MESSAGE: {
-        CONVERSATIONS: "/shop-message/shop/conversations",
-        START_CONVERSATION: "/shop-message/conversations",
-        UNREAD: "/shop-message/shop/unread-count",
-        MESSAGES: (id: string) => `/shop-message/shop/conversations/${id}/messages`,
-        SEND: (id: string) => `/shop-message/shop/conversations/${id}/messages`,
-        READ: (id: string) => `/shop-message/shop/conversations/${id}/read`,
+        CONVERSATIONS: "/v1/support-ticket/my",
+        START_CONVERSATION: "/v1/support-ticket",
+        UNREAD: "/v1/support-ticket/my",
+        MESSAGES: (id: string) => `/v1/support-ticket/${encodeURIComponent(id)}`,
+        SEND: (id: string) => `/v1/support-ticket/${encodeURIComponent(id)}/reply`,
+        READ: (id: string) => `/v1/support-ticket/${encodeURIComponent(id)}`,
     },
     NEXT_API: {
         REFERRAL_VALIDATE: "/api/referral/validate",

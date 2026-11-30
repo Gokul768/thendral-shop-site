@@ -6,12 +6,14 @@ import { FiCreditCard, FiArrowUpRight, FiPlusCircle, FiAlertTriangle } from "rea
 interface WalletOverviewCardProps {
   availableBalance?: number | string | null;
   minRequiredBalance?: number | null;
+  withdrawableAmount?: number | null;
   loading?: boolean;
 }
 
 export default function WalletOverviewCard({
   availableBalance,
   minRequiredBalance = null,
+  withdrawableAmount = null,
   loading = false,
 }: WalletOverviewCardProps) {
   const router = useRouter();
@@ -84,15 +86,17 @@ export default function WalletOverviewCard({
         <div className="mt-3">
           <div className="flex items-baseline gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block shrink-0">
-              OPERATING BALANCE:
+              TOTAL BALANCE:
             </span>
             <span className="text-2xl font-black tracking-tight text-[#1677FF] tabular-nums">
               {formattedBalance}
             </span>
           </div>
           <p className="text-[11px] text-[#64748B] dark:text-slate-400 leading-relaxed mt-1">
-            Prepaid platform-fee quota for receiving customer broadcasts.
-            {minBalance !== null ? ` Minimum required: ${formattedMin}.` : " Minimum is loaded from platform configuration."}
+            {typeof withdrawableAmount === "number"
+              ? `Available to withdraw: ₹${withdrawableAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+              : "Wallet balance from GET /v2/shop/wallet."}
+            {minBalance !== null ? ` Minimum required: ${formattedMin}.` : ""}
           </p>
 
           {isLowBalance && minBalance !== null && (

@@ -117,34 +117,50 @@ body {
   /* Force a blue border */
 }
 
-/* Prevent horizontal overflow on root body */
+/* clip does not create a scroll container, so position:fixed stays on the viewport.
+   overflow-x:hidden forces overflow-y to auto and makes Android WebView move fixed bars. */
 html,
 body {
   background: var(--background);
   color: var(--foreground);
-  overflow-x: hidden;
+  overflow-x: clip;
   width: 100%;
+}
+
+/* Capacitor injects --safe-area-inset-* from WindowInsets and sets the bottom
+   value to 0 while the keyboard is open. env() on WebView < 144 reports the
+   keyboard height instead, which stretches the bottom nav up the screen.
+   Cap at the system-bar size so a bad inset cannot relocate the bar. */
+:root {
+  --safe-area-inset-top: env(safe-area-inset-top, 0px);
+  --safe-area-inset-right: env(safe-area-inset-right, 0px);
+  --safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-inset-left: env(safe-area-inset-left, 0px);
+  --tb-safe-top: min(3rem, var(--safe-area-inset-top, 0px));
+  --tb-safe-right: min(3rem, var(--safe-area-inset-right, 0px));
+  --tb-safe-bottom: min(3rem, var(--safe-area-inset-bottom, 0px));
+  --tb-safe-left: min(3rem, var(--safe-area-inset-left, 0px));
 }
 
 /* Safe area helpers for mobile & Capacitor WebView */
 .pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--tb-safe-top);
 }
 .pt-mobile-safe-area {
-  padding-top: calc(max(env(safe-area-inset-top, 0px), 32px) + 8px);
+  padding-top: calc(max(var(--tb-safe-top), 32px) + 8px);
 }
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--tb-safe-bottom);
 }
 .pl-safe {
-  padding-left: env(safe-area-inset-left, 0px);
+  padding-left: var(--tb-safe-left);
 }
 .pr-safe {
-  padding-right: env(safe-area-inset-right, 0px);
+  padding-right: var(--tb-safe-right);
 }
 .px-safe {
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: var(--tb-safe-left);
+  padding-right: var(--tb-safe-right);
 }
 .safe-area-screen {
   min-height: 100vh;
@@ -172,7 +188,16 @@ body[data-hide-bottom-nav="true"] nav.lg\:hidden {
 }
 
 body[data-hide-bottom-nav="true"] .messages-layout-container {
-  padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--tb-keyboard-overlap, 0px)) !important;
+}
+
+/* The chat canvas is height:100% of the dashboard shell. 100vh/100dvh is taller
+   than that shell on the Android WebView and the shell's overflow clips the
+   message list and composer. */
+html.capacitor-native [data-dashboard-main="true"]:has(.messages-layout-container) {
+  height: 100% !important;
+  max-height: 100% !important;
+  overflow: hidden !important;
 }
 
 /* OTP digits are painted on a sibling span above the input.
@@ -271,5 +296,62 @@ body[data-hide-bottom-nav="true"] .messages-layout-container {
 
 .dark .tb-otp-digit-value {
   color: #ffffff;
+}
+
+/* Android WebView only. The mobile browser does not get this class. */
+html.capacitor-native:has([data-dashboard-shell="true"]),
+html.capacitor-native:has([data-dashboard-shell="true"]) body {
+  height: 100%;
+  overflow: hidden;
+}
+
+html.capacitor-native [data-dashboard-shell="true"] {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+html.capacitor-native [data-dashboard-main="true"] {
+  height: 100%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-top: calc(3.75rem + var(--tb-safe-top, 0px));
+  scroll-padding-bottom: calc(4.5rem + var(--tb-safe-bottom, 0px));
+}
+
+html.capacitor-native [data-mobile-bottom-nav="true"] {
+  position: fixed !important;
+  left: 0;
+  right: 0;
+  top: auto !important;
+  bottom: 0 !important;
+  height: auto;
+  max-height: calc(4rem + var(--tb-safe-bottom, 0px));
+  transform: none !important;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: rgba(255, 255, 255, 0.98);
+}
+
+html.dark.capacitor-native [data-mobile-bottom-nav="true"],
+html.capacitor-native.dark [data-mobile-bottom-nav="true"] {
+  background-color: rgba(15, 23, 42, 0.98);
+}
+
+/* display:none file inputs do not open the Android document picker. */
+html.capacitor-native input[type="file"].hidden {
+  display: block !important;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
 }
 

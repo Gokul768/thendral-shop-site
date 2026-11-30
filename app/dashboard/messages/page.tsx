@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   FiAlertCircle,
   FiArrowLeft,
@@ -23,6 +23,8 @@ import {
   applyChatGetRequestId,
   chatServiceRequestId,
   chatServiceRequestIdMissingReason,
+  findRequestByAnyId,
+  sameRequestUuid,
   useServiceRequestStore,
 } from "@/store/request.store";
 import { useShopStore } from "@/store/shopStore";
@@ -41,6 +43,7 @@ import {
   parseCustomerChatThread,
   sendServiceRequestChatMessage,
 } from "@/lib/api";
+import { snapshotChatAttachment } from "@/lib/chatAttachmentFile";
 
 // Chat Types
 import {
@@ -157,10 +160,14 @@ function mapToBackendCategory(cat: string): "general" | "wallet" | "delayed_requ
 }
 
 function ShopMessagesContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const initialRequestId = searchParams.get("id");
+  const fromUrl = searchParams.get("from");
 
-  const { requests, fetchRequests } = useServiceRequestStore();
+  const requests = useServiceRequestStore((s) => s.requests);
+  const fetchRequests = useServiceRequestStore((s) => s.fetchRequests);
+  const loadingRequests = useServiceRequestStore((s) => s.loading);
   const shop = useShopStore((s) => s.shop);
 
   const shopIdentifier = shop?.shop_id || shop?.id || "Shop";
@@ -209,8 +216,11 @@ function ShopMessagesContent() {
   const [adminPendingFile, setAdminPendingFile] = useState<PendingFileState | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
   const customerChatPollBlockedRef = useRef(false);
   const customerSendInFlightRef = useRef(false);
+  const loadedCustomerThreadRef = useRef<string | null>(null);
+  const loadedAdminTicketRef = useRef<string | null>(null);
   const selectedCustomerIdRef = useRef<string | null>(selectedCustomerId);
   selectedCustomerIdRef.current = selectedCustomerId;
 
@@ -224,6 +234,13 @@ function ShopMessagesContent() {
     return () => {
       document.body.removeAttribute("data-hide-bottom-nav");
     };
+  }, [mobileShowChat]);
+
+  useEffect(() => {
+    if (!mobileShowChat) return;
+    const closeThread = () => setMobileShowChat(false);
+    window.addEventListener("tb-chat-thread-back", closeThread);
+    return () => window.removeEventListener("tb-chat-thread-back", closeThread);
   }, [mobileShowChat]);
 
   // Ensure requests are loaded
@@ -256,8 +273,15 @@ function ShopMessagesContent() {
   // Auto-select initial or first customer conversation
   useEffect(() => {
     if (initialRequestId) {
+      const matchedReq = findRequestByAnyId(requests, initialRequestId);
       const found = customerConversations.find(
-        (c) => c.id === initialRequestId || c.requestId === initialRequestId
+        (c) =>
+          (matchedReq && c.id === matchedReq.id) ||
+          c.id === initialRequestId ||
+          c.requestId === initialRequestId ||
+          (matchedReq?.batchRequestId && c.requestId === matchedReq.batchRequestId) ||
+          sameRequestUuid(c.id, initialRequestId) ||
+          (c.requestId ? sameRequestUuid(c.requestId, initialRequestId) : false)
       );
       if (found) {
         setSelectedCustomerId(found.id);
@@ -267,7 +291,7 @@ function ShopMessagesContent() {
     } else if (!selectedCustomerId && customerConversations.length > 0) {
       setSelectedCustomerId(customerConversations[0].id);
     }
-  }, [initialRequestId, customerConversations, selectedCustomerId]);
+  }, [initialRequestId, requests, customerConversations, selectedCustomerId]);
 
   const activeCustomerConversation = useMemo(() => {
     return customerConversations.find((c) => c.id === selectedCustomerId) || null;
@@ -278,6 +302,35 @@ function ShopMessagesContent() {
     return requests.find((r) => r.id === activeCustomerConversation.id) || null;
   }, [requests, activeCustomerConversation]);
 
+  // Development-only diagnostic logging for Send button disabled state
+  useEffect(() => {
+    if (!activeRequest) return;
+    const computedChatRequestId = chatServiceRequestId(activeRequest, requests);
+    console.log("[ShopChatDebug] Selected Conversation State:", {
+      "request.id": activeRequest.id,
+      "request.batchRequestId": activeRequest.batchRequestId,
+      "request.detailId": activeRequest.detailId,
+      "chatServiceRequestId(request, requests)": computedChatRequestId,
+      customerCanSend,
+      customerChatUnavailable,
+      customerChatHttpCode,
+      deliveryMode: activeRequest.deliveryMode,
+      sendButtonDisabled:
+        !customerCanSend ||
+        customerSending ||
+        customerChatUnavailable ||
+        customerChatHttpCode === 401,
+      missingReason: !computedChatRequestId ? chatServiceRequestIdMissingReason(activeRequest) : null,
+    });
+  }, [
+    activeRequest,
+    requests,
+    customerCanSend,
+    customerChatUnavailable,
+    customerChatHttpCode,
+    customerSending,
+  ]);
+
   // ─────────────────────────────────────────────────────────────
   // 2. FETCH ADMIN SUPPORT CONVERSATIONS (Live Backend)
   // ─────────────────────────────────────────────────────────────
@@ -287,14 +340,14 @@ function ShopMessagesContent() {
       if (res?.success && Array.isArray(res.data)) {
         const mapped: AdminTicketView[] = res.data.map((c: ShopConversationItem) => ({
           id: c.id,
-          shopId: c.shop_id,
-          subject: "Admin Support Desk",
-          category: (c.last_message_preview?.toLowerCase().includes("wallet") ? "wallet" : "general") as SupportCategory,
-          status: "open",
-          lastMessage: c.last_message_preview || "Conversation with Admin",
+          shopId: c.shop_id || "",
+          subject: c.subject || "Admin Support Desk",
+          category: (c.subject?.toLowerCase().includes("wallet") ? "wallet" : "general") as SupportCategory,
+          status: (c.status || "open") as SupportTicketStatus,
+          lastMessage: c.last_message_preview || c.description || "Conversation with Admin",
           lastMessageTime: formatTime(c.last_message_at),
           lastSender: c.last_sender_role === "shop" ? "shop" : "admin",
-          unreadCount: c.shop_unread_count || 0,
+          unreadCount: c.shop_unread_count || c.unread_count || 0,
           updatedAt: c.updated_at || c.created_at,
         }));
         setAdminTickets(mapped);
@@ -426,28 +479,47 @@ function ShopMessagesContent() {
       setCustomerMessages(mapped);
     } catch (err: unknown) {
       const status = chatHttpStatus(err);
-      customerChatPollBlockedRef.current = status === 401 || status === 404;
-      setCustomerChatHttpCode(status);
-      setCustomerChatUnavailable(status === 404);
-      setCustomerChatError(customerChatErrorMessage(err, "Failed to load customer messages"));
+      if (status === 404) {
+        // Deployed backend returns 404 when no messages exist yet for this request_id.
+        // Treat as an empty conversation so the merchant can send the first message.
+        customerChatPollBlockedRef.current = false;
+        setCustomerChatHttpCode(null);
+        setCustomerChatUnavailable(false);
+        setCustomerChatError(null);
+        setCustomerCanSend(true);
+        setCustomerMessages([]);
+      } else {
+        customerChatPollBlockedRef.current = status === 401;
+        setCustomerChatHttpCode(status);
+        setCustomerChatUnavailable(false);
+        setCustomerChatError(customerChatErrorMessage(err, "Failed to load customer messages"));
+      }
     } finally {
       setLoadingCustomerMessages(false);
     }
   }, [activeCustomerConversation, activeRequest]);
 
   useEffect(() => {
-    if (activeTab === "customers" && activeCustomerConversation) {
-      customerChatPollBlockedRef.current = false;
-      setCustomerChatUnavailable(false);
-      setCustomerChatError(null);
-      setCustomerChatHttpCode(null);
-      setCustomerSendStatus(null);
-      loadCustomerMessages();
+    if (activeTab !== "customers" || !selectedCustomerId) return;
+    const switchedConversation = Boolean(
+      loadedCustomerThreadRef.current && loadedCustomerThreadRef.current !== selectedCustomerId
+    );
+    loadedCustomerThreadRef.current = selectedCustomerId;
+    customerChatPollBlockedRef.current = false;
+    setCustomerChatUnavailable(false);
+    setCustomerChatError(null);
+    setCustomerChatHttpCode(null);
+    setCustomerSendStatus(null);
+    if (switchedConversation) {
       setShowAttachMenu(false);
       setShowOrderDocsPicker(false);
-      setCustomerPendingFile(null);
+      setCustomerPendingFile((current) => {
+        if (current?.url?.startsWith("blob:")) URL.revokeObjectURL(current.url);
+        return null;
+      });
     }
-  }, [activeTab, activeCustomerConversation, loadCustomerMessages]);
+    void loadCustomerMessages();
+  }, [activeTab, selectedCustomerId, loadCustomerMessages]);
 
   // ─────────────────────────────────────────────────────────────
   // 4. FETCH ACTIVE ADMIN MESSAGES
@@ -458,15 +530,29 @@ function ShopMessagesContent() {
     try {
       const res = await fetchShopInboxMessages(selectedAdminTicketId);
       if (res?.success && Array.isArray(res.data)) {
-        const mapped: DisplayChatMessage[] = res.data.map((m: ShopMessageItem) => ({
-          id: m.id,
-          body: m.body,
-          date: formatDate(m.created_at),
-          timestamp: formatTime(m.created_at),
-          sender: m.sender_role === "shop" ? "shop" : "admin",
-          senderRole: m.sender_role === "shop" ? "Shop Merchant" : "Admin Operations Desk",
-          status: m.read_at ? "read" : "delivered",
-        }));
+        const mapped: DisplayChatMessage[] = res.data.map((m: ShopMessageItem) => {
+          let attachment: MessageBubbleAttachment | undefined = undefined;
+          if (m.attachment_url) {
+            const isPdf =
+              /\.pdf$/i.test(m.attachment_url) ||
+              /\.pdf$/i.test(m.attachment_name || "");
+            attachment = {
+              name: m.attachment_name || (isPdf ? "Document.pdf" : "Image.png"),
+              url: m.attachment_url,
+              type: isPdf ? ("pdf" as const) : ("image" as const),
+            };
+          }
+          return {
+            id: m.id,
+            body: m.body || m.message || "",
+            date: formatDate(m.created_at),
+            timestamp: formatTime(m.created_at),
+            sender: m.sender_role === "shop" ? "shop" : "admin",
+            senderRole: m.sender_role === "shop" ? "Shop Merchant" : "Admin Operations Desk",
+            status: m.read_at ? "read" : "delivered",
+            attachment,
+          };
+        });
         setAdminMessages(mapped);
 
         // Mark as read on backend if there were unread messages
@@ -484,10 +570,18 @@ function ShopMessagesContent() {
   }, [selectedAdminTicketId, activeAdminTicket, loadAdminConversations]);
 
   useEffect(() => {
-    if (activeTab === "admin" && selectedAdminTicketId) {
-      loadAdminMessages();
-      setAdminPendingFile(null);
+    if (activeTab !== "admin" || !selectedAdminTicketId) return;
+    const switchedTicket = Boolean(
+      loadedAdminTicketRef.current && loadedAdminTicketRef.current !== selectedAdminTicketId
+    );
+    loadedAdminTicketRef.current = selectedAdminTicketId;
+    if (switchedTicket) {
+      setAdminPendingFile((current) => {
+        if (current?.url?.startsWith("blob:")) URL.revokeObjectURL(current.url);
+        return null;
+      });
     }
+    void loadAdminMessages();
   }, [activeTab, selectedAdminTicketId, loadAdminMessages]);
 
   // ─────────────────────────────────────────────────────────────
@@ -522,12 +616,28 @@ function ShopMessagesContent() {
 
   // Auto-scroll
   const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const list = messageListRef.current;
+    if (list) {
+      list.scrollTop = list.scrollHeight;
+      return;
+    }
+    messagesEndRef.current?.scrollIntoView({ block: "end" });
   }, []);
 
   useEffect(() => {
     scrollToBottom();
   }, [customerMessages, adminMessages, scrollToBottom]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const keepLatestVisible = () => {
+      const overlap = Number.parseFloat(getComputedStyle(root).getPropertyValue("--tb-keyboard-overlap")) || 0;
+      if (overlap > 0) scrollToBottom();
+    };
+    const observer = new MutationObserver(keepLatestVisible);
+    observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
 
   // Filtered Lists & Unread Counts
   const customerUnreadCount = useMemo(() => {
@@ -631,7 +741,10 @@ function ShopMessagesContent() {
       });
 
       setCustomerInputText("");
-      setCustomerPendingFile(null);
+      setCustomerPendingFile((current) => {
+        if (current?.url?.startsWith("blob:")) URL.revokeObjectURL(current.url);
+        return null;
+      });
       setShowAttachMenu(false);
       setShowOrderDocsPicker(false);
       setCustomerSendStatus({ kind: "success", text: "Message sent" });
@@ -657,11 +770,16 @@ function ShopMessagesContent() {
     const text = adminInputText.trim();
     if (!text && !adminPendingFile) return;
 
-    const bodyText = text || (adminPendingFile ? `[File attached: ${adminPendingFile.name}]` : "");
+    const attachmentUrl = adminPendingFile?.url && !adminPendingFile.url.startsWith("blob:")
+      ? adminPendingFile.url
+      : undefined;
+    const messageText = text || (adminPendingFile ? `[Attached: ${adminPendingFile.name}]` : "");
 
     try {
       await sendShopInboxReply(selectedAdminTicketId, {
-        body: bodyText,
+        message: messageText,
+        attachment_name: adminPendingFile?.name,
+        attachment_url: attachmentUrl,
       });
 
       setAdminInputText("");
@@ -681,27 +799,28 @@ function ShopMessagesContent() {
     message: string;
     file: NewTicketFileState | null;
   }) => {
-    if (!shop?.id) {
-      toast.error("Shop identifier not available. Please refresh.");
-      return;
-    }
+    const fileUrl = params.file?.url && !params.file.url.startsWith("blob:")
+      ? params.file.url
+      : undefined;
+    const descText = params.file
+      ? `${params.message.trim()}\n[Attached: ${params.file.name}]`
+      : params.message.trim();
 
     try {
-      const bodyText = params.file
-        ? `[${params.subject}] ${params.message} (Attached file: ${params.file.name})`
-        : `[${params.subject}] ${params.message}`;
-
       const res = await startShopConversation({
-        shop_id: shop.id,
-        body: bodyText,
+        shop_id: shop?.id,
+        subject: params.subject.trim(),
+        description: descText,
         category: mapToBackendCategory(params.category),
+        attachment_name: params.file?.name,
+        attachment_url: fileUrl,
       });
 
       toast.success("Support ticket sent to Admin successfully!");
       await loadAdminConversations();
 
-      const resData = (res as { data?: { conversation?: { id?: string }; conversation_id?: string; id?: string } })?.data;
-      const createdId = resData?.conversation?.id || resData?.conversation_id || resData?.id;
+      const resData = (res as { data?: { conversation?: { id?: string }; conversation_id?: string; id?: string; ticket?: { id?: string } } })?.data;
+      const createdId = resData?.ticket?.id || resData?.conversation?.id || resData?.conversation_id || resData?.id;
 
       if (createdId) {
         setSelectedAdminTicketId(createdId);
@@ -716,63 +835,44 @@ function ShopMessagesContent() {
   };
 
   // Local File Select Handlers
-  const handleCustomerLocalFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    const isImage = file.type.startsWith("image/");
-
-    if (!isPdf && !isImage) {
-      toast.error("Please select a supported document (PDF) or image (JPEG, PNG, WebP).");
+  const rememberPickedFile = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+    apply: (snapshot: Awaited<ReturnType<typeof snapshotChatAttachment>>) => void,
+  ) => {
+    const input = event.target;
+    const picked = input.files?.[0];
+    if (!picked || customerSending || customerSendInFlightRef.current) {
+      input.value = "";
       return;
     }
-
-    const sizeInMb = (file.size / (1024 * 1024)).toFixed(1);
-    const sizeStr =
-      file.size < 1024 * 1024
-        ? `${Math.max(1, Math.round(file.size / 1024))} KB`
-        : `${sizeInMb} MB`;
-
-    setCustomerPendingFile({
-      name: file.name,
-      size: sizeStr,
-      type: isPdf ? "pdf" : "image",
-      url: URL.createObjectURL(file),
-      file,
-    });
-    toast.success(`Attached ${file.name}`);
-    setShowAttachMenu(false);
-    e.target.value = "";
+    try {
+      const snapshot = await snapshotChatAttachment(picked);
+      apply(snapshot);
+      setShowAttachMenu(false);
+      toast.success(`Attached "${snapshot.name}" (${snapshot.size})`);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "This file could not be read.");
+    } finally {
+      input.value = "";
+    }
   };
 
-  const handleAdminLocalFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    const isImage = file.type.startsWith("image/");
-
-    if (!isPdf && !isImage) {
-      toast.error("Please select a supported document (PDF) or image (JPEG, PNG, WebP).");
-      return;
-    }
-
-    const sizeInMb = (file.size / (1024 * 1024)).toFixed(1);
-    const sizeStr =
-      file.size < 1024 * 1024
-        ? `${Math.max(1, Math.round(file.size / 1024))} KB`
-        : `${sizeInMb} MB`;
-
-    setAdminPendingFile({
-      name: file.name,
-      size: sizeStr,
-      type: isPdf ? "pdf" : "image",
-      url: URL.createObjectURL(file),
-      file,
+  const handleCustomerLocalFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    void rememberPickedFile(event, (snapshot) => {
+      setCustomerPendingFile((current) => {
+        if (current?.url?.startsWith("blob:")) URL.revokeObjectURL(current.url);
+        return snapshot;
+      });
     });
-    toast.success(`Attached ${file.name}`);
-    e.target.value = "";
+  };
+
+  const handleAdminLocalFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    void rememberPickedFile(event, (snapshot) => {
+      setAdminPendingFile((current) => {
+        if (current?.url?.startsWith("blob:")) URL.revokeObjectURL(current.url);
+        return snapshot;
+      });
+    });
   };
 
   return (
@@ -887,7 +987,7 @@ function ShopMessagesContent() {
           </div>
 
           {/* DESKTOP SIDEBAR HEADER (Preserved) */}
-          <div className="hidden md:flex h-14 shrink-0 items-center justify-between border-b border-blue-100/70 bg-gradient-to-r from-blue-50/90 via-sky-50/40 to-white px-3.5 dark:border-slate-800 dark:from-slate-900 dark:to-slate-850">
+          <div className="hidden md:flex h-14 shrink-0 items-center justify-between border-b border-blue-100/70 bg-gradient-to-r from-blue-50/90 via-sky-50/40 to-white px-3.5 dark:border-slate-800 dark:from-slate-900 dark:to-slate-800">
             <div className="flex items-center gap-2">
               <div className="flex h-7.5 w-7.5 items-center justify-center rounded-lg bg-gradient-to-br from-[#1677FF] to-[#0E63D8] text-white shadow-xs">
                 <FiSend className="h-3.5 w-3.5 rotate-12" />
@@ -1025,15 +1125,30 @@ function ShopMessagesContent() {
             {/* A. CUSTOMER CONVERSATIONS */}
             {activeTab === "customers" && (
               <>
-                {filteredCustomerConversations.length === 0 ? (
+                {loadingRequests && requests.length === 0 ? (
+                  <div className="space-y-2 p-3">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <div key={i} className="flex items-center gap-2.5 animate-pulse p-2">
+                        <div className="h-10 w-10 rounded-full bg-slate-200 dark:bg-slate-800 shrink-0" />
+                        <div className="flex-1 space-y-1.5">
+                          <div className="h-3 w-3/5 rounded bg-slate-200 dark:bg-slate-800" />
+                          <div className="h-2.5 w-4/5 rounded bg-slate-100 dark:bg-slate-800" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredCustomerConversations.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
-                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                    <div className="mx-auto mb-2.5 flex h-11 w-11 items-center justify-center rounded-full bg-blue-50 text-[#0E63D8] dark:bg-slate-800 dark:text-blue-400">
+                      <FiUsers className="h-5 w-5" />
+                    </div>
+                    <p className="font-bold text-slate-700 dark:text-slate-300">
                       No customer chats found
                     </p>
-                    <p className="mt-1 leading-relaxed">
+                    <p className="mt-1 leading-relaxed text-slate-400 max-w-xs mx-auto">
                       {customerSearchQuery
-                        ? "No matching customer chats for that query."
-                        : "Customer bookings and inquiries will appear here."}
+                        ? "No matching customer chats for that search query."
+                        : "Customer bookings and inquiries with chat enabled will appear here."}
                     </p>
                   </div>
                 ) : (
@@ -1046,9 +1161,24 @@ function ShopMessagesContent() {
                       orderId={conv.requestId}
                       serviceName={conv.serviceName}
                       status={conv.status}
-                      time={conv.lastMessageTime}
-                      lastMessage={conv.lastMessage}
-                      lastSender={conv.lastSender}
+                      time={
+                        conv.id === activeCustomerConversation?.id && customerMessages.length > 0
+                          ? customerMessages[customerMessages.length - 1].timestamp || conv.lastMessageTime
+                          : conv.lastMessageTime
+                      }
+                      lastMessage={
+                        conv.id === activeCustomerConversation?.id && customerMessages.length > 0
+                          ? customerMessages[customerMessages.length - 1].body ||
+                            (customerMessages[customerMessages.length - 1].attachment ? "📎 Attachment" : "")
+                          : conv.lastMessage
+                      }
+                      lastSender={
+                        conv.id === activeCustomerConversation?.id && customerMessages.length > 0
+                          ? customerMessages[customerMessages.length - 1].sender === "shop"
+                            ? "shop"
+                            : "customer"
+                          : conv.lastSender
+                      }
                       isOnline={conv.isOnline}
                       unreadCount={conv.unreadCount}
                       isSelected={conv.id === selectedCustomerId}
@@ -1079,14 +1209,27 @@ function ShopMessagesContent() {
                   </div>
                 ) : filteredAdminTickets.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
-                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                    <div className="mx-auto mb-2.5 flex h-11 w-11 items-center justify-center rounded-full bg-blue-50 text-[#0E63D8] dark:bg-slate-800 dark:text-blue-400">
+                      <FiShield className="h-5 w-5" />
+                    </div>
+                    <p className="font-bold text-slate-700 dark:text-slate-300">
                       No support tickets found
                     </p>
-                    <p className="mt-1 leading-relaxed">
+                    <p className="mt-1 leading-relaxed text-slate-400 max-w-xs mx-auto">
                       {adminSearchQuery
-                        ? "No matching tickets for that query."
-                        : "Click '+ Ticket' to contact Thendral Booking Admin Support."}
+                        ? "No matching tickets for that search query."
+                        : "Contact Thendral Booking Admin Support regarding wallet, orders, or assistance."}
                     </p>
+                    {!adminSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setShowNewTicketModal(true)}
+                        className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#0E63D8] hover:bg-[#0B51B3] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition active:scale-95 cursor-pointer"
+                      >
+                        <FiPlus className="h-3.5 w-3.5" />
+                        <span>Create Support Ticket</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   filteredAdminTickets.map((ticket) => (
@@ -1114,27 +1257,22 @@ function ShopMessagesContent() {
             )}
           </div>
 
-          {/* Mobile Floating Action Button (FAB) (Matching Image 1) */}
-          {!mobileShowChat && (
+          {/* Mobile Floating Action Button (FAB) for Admin Tickets */}
+          {!mobileShowChat && activeTab === "admin" && (
             <button
               type="button"
-              onClick={() => {
-                if (activeTab === "admin") {
-                  setShowNewTicketModal(true);
-                } else {
-                  toast("Select a customer chat to view messages and documents.");
-                }
-              }}
-              aria-label="Compose message or ticket"
-              className="md:hidden fixed right-4 bottom-20 z-30 flex h-13 w-13 items-center justify-center rounded-full bg-[#0E63D8] text-white shadow-xl hover:bg-blue-700 active:scale-95 transition cursor-pointer"
+              onClick={() => setShowNewTicketModal(true)}
+              aria-label="New support ticket"
+              className="md:hidden fixed right-4 bottom-20 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-[#0E63D8] text-white shadow-xl hover:bg-blue-700 active:scale-95 transition cursor-pointer"
             >
-              <FiEdit3 className="h-6 w-6" />
+              <FiPlus className="h-6 w-6" />
             </button>
           )}
         </aside>
 
         {/* 2. ACTIVE CHAT CANVAS */}
         <section
+          data-chat-thread={mobileShowChat ? "open" : undefined}
           className={`flex flex-1 flex-col overflow-hidden bg-gradient-to-b from-[#F5F8FC] via-[#F8FAFC] to-[#EFF6FF] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 ${
             !mobileShowChat ? "hidden md:flex" : "flex"
           }`}
@@ -1152,31 +1290,37 @@ function ShopMessagesContent() {
                 showOrderPanel={showOrderPanel}
                 onBack={() => setMobileShowChat(false)}
                 onToggleOrderPanel={() => setShowOrderPanel(!showOrderPanel)}
+                fromUrl={fromUrl}
+                onBackToSource={() => {
+                  if (fromUrl) {
+                    router.push(fromUrl);
+                  }
+                }}
               />
 
               {/* Order Info Sub-header Banner (Visible on mobile & desktop matching Image 2) */}
               <div
                 onClick={() => setShowOrderPanel(!showOrderPanel)}
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-100/70 bg-[#EBF3FE] dark:border-slate-800 dark:bg-slate-850 px-3.5 py-2 text-xs transition cursor-pointer hover:bg-blue-100/60 dark:hover:bg-slate-800 z-10"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-100/70 bg-[#EBF3FE] dark:border-slate-800 dark:bg-slate-800 px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs transition cursor-pointer hover:bg-blue-100/60 dark:hover:bg-slate-800 z-10"
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <FiFileText className="h-4 w-4 shrink-0 text-[#0E63D8] dark:text-blue-400" />
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <FiFileText className="h-3.5 w-3.5 shrink-0 text-[#0E63D8] dark:text-blue-400" />
                   <span className="truncate font-semibold text-slate-800 dark:text-slate-200">
-                    {activeCustomerConversation.requestId
-                      ? `#${activeCustomerConversation.requestId.slice(0, 8)} • ${activeCustomerConversation.serviceName || "Service"}`
-                      : (activeCustomerConversation.serviceName || "Service")}
+                    {activeCustomerConversation.serviceName || "Service"}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="rounded-md bg-[#22C55E] px-2 py-0.5 text-[11px] font-bold text-white shadow-2xs">
-                    {activeCustomerConversation.amount > 0
-                      ? `₹${activeCustomerConversation.amount} Paid`
-                      : "₹250 Paid"}
-                  </span>
-                  <span className="inline-flex items-center gap-0.5 rounded-md bg-[#E0EDFF] dark:bg-blue-950/60 px-2 py-0.5 text-[11px] font-bold text-[#0E63D8] dark:text-blue-400">
-                    {activeCustomerConversation.status || "In Progress"}
-                    <FiChevronRight className="h-3 w-3" />
-                  </span>
+                  {activeCustomerConversation.amount > 0 && (
+                    <span className="rounded-md bg-[#22C55E] px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold text-white shadow-2xs">
+                      ₹{activeCustomerConversation.amount} Paid
+                    </span>
+                  )}
+                  {activeCustomerConversation.status && (
+                    <span className="inline-flex items-center gap-0.5 rounded-md bg-[#E0EDFF] dark:bg-blue-950/60 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold text-[#0E63D8] dark:text-blue-400">
+                      {activeCustomerConversation.status}
+                      <FiChevronRight className="h-3 w-3" />
+                    </span>
+                  )}
                 </div>
               </div>
             </>
@@ -1184,19 +1328,19 @@ function ShopMessagesContent() {
 
           {/* Fallback Customer Chat Header when loading or none selected */}
           {activeTab === "customers" && !activeCustomerConversation && (
-            <div className="shrink-0 min-h-[48px] sm:min-h-[52px] md:h-15 flex items-center gap-2.5 border-b border-blue-100/70 bg-white dark:border-slate-800 dark:bg-slate-900 px-3 sm:px-3.5 py-2 pt-[calc(max(env(safe-area-inset-top,0px),44px)+4px)] md:py-0 md:pt-0 z-20 sticky top-0">
+            <div className="shrink-0 min-h-[50px] sm:min-h-[54px] md:h-15 flex items-center gap-2 border-b border-blue-100/70 bg-white dark:border-slate-800 dark:bg-slate-900 px-3 sm:px-3.5 py-1.5 sm:py-2 pt-[calc(var(--tb-safe-top,0px)+8px)] md:py-0 md:pt-0 z-20 sticky top-0">
               <button
                 type="button"
                 onClick={() => setMobileShowChat(false)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 hover:text-[#0E63D8] active:scale-95 md:hidden cursor-pointer shrink-0"
+                className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 hover:text-[#0E63D8] active:scale-95 md:hidden cursor-pointer shrink-0"
                 title="Back to conversation list"
               >
-                <FiArrowLeft className="h-5 w-5" />
+                <FiArrowLeft className="h-4 w-4 sm:h-5 sm:w-5" />
               </button>
-              <div className="flex h-9 w-9 md:h-10 md:w-10 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/60 text-[#0E63D8] text-sm font-bold shadow-2xs shrink-0">
+              <div className="flex h-8 w-8 sm:h-9.5 sm:w-9.5 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/60 text-[#0E63D8] text-xs sm:text-sm font-bold shadow-2xs shrink-0">
                 C
               </div>
-              <h2 className="truncate text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              <h2 className="truncate text-xs sm:text-sm md:text-base font-bold text-slate-900 dark:text-white">
                 Customer
               </h2>
             </div>
@@ -1213,24 +1357,30 @@ function ShopMessagesContent() {
               shopIdentifier={shopIdentifier}
               shopDisplayName={shopDisplayName}
               onBack={() => setMobileShowChat(false)}
+              fromUrl={fromUrl}
+              onBackToSource={() => {
+                if (fromUrl) {
+                  router.push(fromUrl);
+                }
+              }}
             />
           )}
 
           {/* Fallback Admin Support Chat Header when loading or none selected */}
           {activeTab === "admin" && !activeAdminTicket && (
-            <div className="shrink-0 min-h-[48px] sm:min-h-[52px] md:h-15 flex items-center gap-2.5 border-b border-blue-100/70 bg-white dark:border-slate-800 dark:bg-slate-900 px-3 sm:px-3.5 py-2 pt-[calc(max(env(safe-area-inset-top,0px),44px)+4px)] md:py-0 md:pt-0 z-20 sticky top-0">
+            <div className="shrink-0 min-h-[50px] sm:min-h-[54px] md:h-15 flex items-center gap-2 border-b border-blue-100/70 bg-white dark:border-slate-800 dark:bg-slate-900 px-3 sm:px-3.5 py-1.5 sm:py-2 pt-[calc(var(--tb-safe-top,0px)+8px)] md:py-0 md:pt-0 z-20 sticky top-0">
               <button
                 type="button"
                 onClick={() => setMobileShowChat(false)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 hover:text-[#0E63D8] active:scale-95 md:hidden cursor-pointer shrink-0"
+                className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 hover:text-[#0E63D8] active:scale-95 md:hidden cursor-pointer shrink-0"
                 title="Back to tickets list"
               >
-                <FiArrowLeft className="h-5 w-5" />
+                <FiArrowLeft className="h-4 w-4 sm:h-5 sm:w-5" />
               </button>
-              <div className="flex h-9 w-9 md:h-9.5 md:w-9.5 items-center justify-center rounded-xl bg-gradient-to-tr from-[#1677FF] to-[#3B82F6] text-white shadow-2xs shrink-0">
-                <FiShield className="h-4 w-4 md:h-5 md:w-5" />
+              <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-[#1677FF] to-[#3B82F6] text-white shadow-2xs shrink-0">
+                <FiShield className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
               </div>
-              <h2 className="truncate text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              <h2 className="truncate text-xs sm:text-sm md:text-base font-bold text-slate-900 dark:text-white">
                 Admin Support
               </h2>
             </div>
@@ -1262,32 +1412,65 @@ function ShopMessagesContent() {
           )}
 
           {/* MESSAGES HISTORY CANVAS */}
-          <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-2.5 sm:p-4">
+          <div ref={messageListRef} className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden no-scrollbar p-2.5 sm:p-4">
             <div className="max-w-4xl mx-auto w-full space-y-2.5 sm:space-y-3">
             {/* Customer Messages */}
             {activeTab === "customers" && (
               <>
-                {loadingCustomerMessages && customerMessages.length === 0 ? (
-                  <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 gap-2">
-                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#1677FF] border-t-transparent" />
-                    <span className="text-xs text-slate-400">Loading messages...</span>
+                {!activeCustomerConversation ? (
+                  <div className="flex h-full min-h-[350px] flex-col items-center justify-center p-8 text-center text-xs text-slate-500">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-[#0E63D8] dark:bg-slate-800 dark:text-blue-400 shadow-2xs">
+                      <FiUsers className="h-7 w-7" />
+                    </div>
+                    <p className="mt-3.5 text-sm font-bold text-slate-800 dark:text-slate-100">
+                      Select a Conversation
+                    </p>
+                    <p className="mt-1 text-slate-400 max-w-xs leading-relaxed">
+                      Choose a customer chat from the list to view order details, service requests, and messages.
+                    </p>
+                  </div>
+                ) : loadingCustomerMessages && customerMessages.length === 0 ? (
+                  <div className="space-y-3 py-6 px-2 animate-pulse">
+                    <div className="flex justify-start">
+                      <div className="h-14 w-3/5 rounded-2xl rounded-tl-xs bg-slate-200/80 dark:bg-slate-800" />
+                    </div>
+                    <div className="flex justify-end">
+                      <div className="h-12 w-2/5 rounded-2xl rounded-tr-xs bg-blue-100/70 dark:bg-blue-950/40" />
+                    </div>
+                    <div className="flex justify-start">
+                      <div className="h-16 w-1/2 rounded-2xl rounded-tl-xs bg-slate-200/80 dark:bg-slate-800" />
+                    </div>
+                  </div>
+                ) : customerChatError ? (
+                  <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 text-center text-xs text-slate-500">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400 shadow-2xs">
+                      <FiAlertCircle className="h-6 w-6" />
+                    </div>
+                    <p className="mt-3 font-bold text-slate-800 dark:text-slate-200 text-sm">
+                      Unable to Load Chat
+                    </p>
+                    <p className="mt-1 text-slate-500 dark:text-slate-400 max-w-sm">
+                      {customerChatError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void loadCustomerMessages()}
+                      className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#0E63D8] hover:bg-[#0B51B3] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition active:scale-95 cursor-pointer"
+                    >
+                      <FiRefreshCw className="h-3.5 w-3.5" />
+                      <span>Retry</span>
+                    </button>
                   </div>
                 ) : customerMessages.length === 0 ? (
                   <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 text-center text-xs text-slate-500">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-100 text-[#1677FF] dark:bg-slate-800">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-[#0E63D8] dark:bg-slate-800 dark:text-blue-400 shadow-2xs">
                       <FiSend className="h-5 w-5" />
                     </div>
-                    <p className="mt-3 font-semibold text-slate-850 dark:text-slate-200">
-                      {customerChatError
-                        ? "Unable to load chat"
-                        : "No messages yet with this customer"}
+                    <p className="mt-3 font-bold text-slate-800 dark:text-slate-200 text-sm">
+                      No Messages Yet
                     </p>
                     <p className="mt-1 text-slate-400 max-w-sm">
-                      {customerChatError
-                        ? customerChatError
-                        : activeCustomerConversation?.requestId
-                          ? `Send a message regarding order #${activeCustomerConversation.requestId.slice(0, 10)}`
-                          : "Send a message regarding this request"}
+                      Start a conversation with the customer regarding this request.
                     </p>
                   </div>
                 ) : (
@@ -1298,8 +1481,8 @@ function ShopMessagesContent() {
                     return (
                       <div key={msg.id} className="space-y-2">
                         {showDateSep && (
-                          <div className="my-3 flex items-center justify-center">
-                            <span className="rounded-full bg-[#E5EEF9] px-4 py-1 text-[11px] font-medium text-slate-600 shadow-2xs dark:bg-slate-800 dark:text-slate-300">
+                          <div className="my-3.5 sm:my-4 flex items-center justify-center select-none">
+                            <span className="inline-flex items-center rounded-full border border-blue-200/80 bg-white/95 px-3.5 py-1 text-[10.5px] sm:text-[11px] font-semibold text-slate-700 shadow-xs backdrop-blur-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                               {formatChatDateSeparator(msg.date)}
                             </span>
                           </div>
@@ -1331,21 +1514,48 @@ function ShopMessagesContent() {
             {/* Admin Messages */}
             {activeTab === "admin" && (
               <>
-                {loadingAdminMessages ? (
-                  <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 gap-2">
-                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#1677FF] border-t-transparent" />
-                    <span className="text-xs text-slate-400">Loading support thread...</span>
+                {!activeAdminTicket ? (
+                  <div className="flex h-full min-h-[350px] flex-col items-center justify-center p-8 text-center text-xs text-slate-500">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-[#0E63D8] dark:bg-slate-800 dark:text-blue-400 shadow-2xs">
+                      <FiShield className="h-7 w-7" />
+                    </div>
+                    <p className="mt-3.5 text-sm font-bold text-slate-800 dark:text-slate-100">
+                      Thendral Admin Support
+                    </p>
+                    <p className="mt-1 text-slate-400 max-w-xs leading-relaxed">
+                      Select a support ticket from the list or create a new ticket to reach Operations Support.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewTicketModal(true)}
+                      className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#0E63D8] hover:bg-[#0B51B3] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition active:scale-95 cursor-pointer"
+                    >
+                      <FiPlus className="h-4 w-4" />
+                      <span>Create New Ticket</span>
+                    </button>
+                  </div>
+                ) : loadingAdminMessages ? (
+                  <div className="space-y-3 py-6 px-2 animate-pulse">
+                    <div className="flex justify-start">
+                      <div className="h-14 w-3/5 rounded-2xl rounded-tl-xs bg-slate-200/80 dark:bg-slate-800" />
+                    </div>
+                    <div className="flex justify-end">
+                      <div className="h-12 w-2/5 rounded-2xl rounded-tr-xs bg-blue-100/70 dark:bg-blue-950/40" />
+                    </div>
+                    <div className="flex justify-start">
+                      <div className="h-16 w-1/2 rounded-2xl rounded-tl-xs bg-slate-200/80 dark:bg-slate-800" />
+                    </div>
                   </div>
                 ) : adminMessages.length === 0 ? (
                   <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 text-center text-xs text-slate-500">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-100 text-[#1677FF] dark:bg-slate-800">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-[#0E63D8] dark:bg-slate-800 dark:text-blue-400 shadow-2xs">
                       <FiShield className="h-6 w-6" />
                     </div>
-                    <p className="mt-3 font-semibold text-slate-850 dark:text-slate-200">
+                    <p className="mt-3 font-bold text-slate-800 dark:text-slate-200 text-sm">
                       Admin Support Conversation
                     </p>
-                    <p className="mt-1 text-slate-400">
-                      Send your query or message to Thendral Booking Admin Support.
+                    <p className="mt-1 text-slate-400 max-w-xs">
+                      Send your message or inquiry directly to Thendral Booking Admin Support.
                     </p>
                   </div>
                 ) : (
@@ -1356,8 +1566,8 @@ function ShopMessagesContent() {
                     return (
                       <div key={msg.id} className="space-y-2">
                         {showDateSep && (
-                          <div className="my-3 flex items-center justify-center">
-                            <span className="rounded-full bg-[#E5EEF9] px-4 py-1 text-[11px] font-medium text-slate-600 shadow-2xs dark:bg-slate-800 dark:text-slate-300">
+                          <div className="my-3.5 sm:my-4 flex items-center justify-center select-none">
+                            <span className="inline-flex items-center rounded-full border border-blue-200/80 bg-white/95 px-3.5 py-1 text-[10.5px] sm:text-[11px] font-semibold text-slate-700 shadow-xs backdrop-blur-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                               {formatChatDateSeparator(msg.date)}
                             </span>
                           </div>
@@ -1388,33 +1598,17 @@ function ShopMessagesContent() {
               </>
             )}
 
-            {/* Typing Indicator (Matching Image 2) */}
-            {activeTab === "customers" && activeCustomerConversation?.isOnline && (
-              <div className="flex items-center gap-2 max-w-[75%] pt-1">
-                <div className="rounded-2xl rounded-tl-sm bg-[#EEF4FE] dark:bg-slate-800 px-3.5 py-2 text-xs text-slate-600 dark:text-slate-300 shadow-2xs flex items-center gap-2">
-                  <span className="flex gap-1 items-center">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#0E63D8] animate-bounce" style={{ animationDelay: "0ms" }} />
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#0E63D8] animate-bounce" style={{ animationDelay: "150ms" }} />
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#0E63D8] animate-bounce" style={{ animationDelay: "300ms" }} />
-                  </span>
-                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                    {activeCustomerConversation.customerName.split(" ")[0]} is typing...
-                  </span>
-                </div>
-              </div>
-            )}
-
             <div ref={messagesEndRef} />
             </div>
           </div>
 
           {/* Quick Action Response Chips (Matching Image 2) */}
           {activeTab === "customers" && activeCustomerConversation && (
-            <div className="shrink-0 bg-transparent px-3 py-1.5 overflow-x-auto no-scrollbar flex items-center gap-2">
+            <div data-horizontal-scroll="true" className="shrink-0 bg-transparent px-3 py-1.5 sm:py-2 overflow-x-auto no-scrollbar scroll-smooth overscroll-x-contain touch-pan-x flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => setCustomerInputText("Please share OTP for verification")}
-                className="inline-flex items-center gap-1.5 rounded-full border border-blue-100/90 bg-white dark:border-slate-800 dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-2xs hover:bg-blue-50/60 dark:hover:bg-slate-800 active:scale-95 transition shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/95 dark:border-slate-800 dark:bg-slate-900 px-3 py-1 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-2xs hover:border-blue-300 hover:bg-blue-50/80 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0 cursor-pointer backdrop-blur-xs select-none"
               >
                 <span>🔑</span>
                 <span>Request 6-digit OTP</span>
@@ -1422,7 +1616,7 @@ function ShopMessagesContent() {
               <button
                 type="button"
                 onClick={() => setCustomerInputText("Form accepted. Proceeding with your application.")}
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-100/90 bg-white dark:border-emerald-900/60 dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-400 shadow-2xs hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40 active:scale-95 transition shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/90 bg-white/95 dark:border-emerald-900/60 dark:bg-slate-900 px-3 py-1 text-[11px] sm:text-xs font-semibold text-emerald-800 dark:text-emerald-400 shadow-2xs hover:border-emerald-300 hover:bg-emerald-50/80 dark:hover:bg-emerald-950/40 active:scale-95 transition-all shrink-0 cursor-pointer backdrop-blur-xs select-none"
               >
                 <span>✅</span>
                 <span>Form Accepted</span>
@@ -1430,7 +1624,7 @@ function ShopMessagesContent() {
               <button
                 type="button"
                 onClick={() => setCustomerInputText("Please upload the required document for verification.")}
-                className="inline-flex items-center gap-1.5 rounded-full border border-blue-100/90 bg-white dark:border-slate-800 dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-2xs hover:bg-blue-50/60 dark:hover:bg-slate-800 active:scale-95 transition shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/95 dark:border-slate-800 dark:bg-slate-900 px-3 py-1 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-2xs hover:border-blue-300 hover:bg-blue-50/80 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0 cursor-pointer backdrop-blur-xs select-none"
               >
                 <span>📄</span>
                 <span>Request Document</span>
@@ -1440,43 +1634,52 @@ function ShopMessagesContent() {
 
           {/* CHAT COMPOSER */}
           {activeTab === "customers" ? (
-            <ChatComposer
-              channel="customer"
-              inputText={customerInputText}
-              onChangeText={setCustomerInputText}
-              onSend={() => handleSendCustomerMessage()}
-              pendingFile={customerPendingFile}
-              onClearPendingFile={() => setCustomerPendingFile(null)}
-              onSelectLocalFile={handleCustomerLocalFileSelect}
-              showAttachMenu={showAttachMenu}
-              onToggleAttachMenu={() => setShowAttachMenu(!showAttachMenu)}
-              onOpenOrderDocsPicker={() => setShowOrderDocsPicker(true)}
-              orderDocsCount={orderDocuments.length}
-              disabled={
-                !customerCanSend ||
-                customerSending ||
-                customerChatUnavailable ||
-                customerChatHttpCode === 401
-              }
-              placeholder={
-                !customerCanSend
-                  ? "Messaging is disabled for this chat."
-                  : customerSending
-                  ? "Sending..."
-                  : "Message"
-              }
-            />
+            activeCustomerConversation ? (
+              <ChatComposer
+                channel="customer"
+                inputText={customerInputText}
+                onChangeText={setCustomerInputText}
+                onSend={() => handleSendCustomerMessage()}
+                pendingFile={customerPendingFile}
+                onClearPendingFile={() =>
+                  setCustomerPendingFile((current) => {
+                    if (current?.url?.startsWith("blob:")) URL.revokeObjectURL(current.url);
+                    return null;
+                  })
+                }
+                onSelectLocalFile={handleCustomerLocalFileSelect}
+                showAttachMenu={showAttachMenu}
+                onToggleAttachMenu={() => setShowAttachMenu(!showAttachMenu)}
+                onOpenOrderDocsPicker={() => setShowOrderDocsPicker(true)}
+                orderDocsCount={orderDocuments.length}
+                disabled={
+                  !customerCanSend ||
+                  customerSending ||
+                  customerChatUnavailable ||
+                  customerChatHttpCode === 401
+                }
+                placeholder={
+                  !customerCanSend
+                    ? "Messaging is disabled for this chat."
+                    : customerSending
+                    ? "Sending..."
+                    : "Message"
+                }
+              />
+            ) : null
           ) : (
-            <ChatComposer
-              channel="admin"
-              inputText={adminInputText}
-              onChangeText={setAdminInputText}
-              onSend={() => handleSendAdminMessage()}
-              placeholder="Message"
-              pendingFile={adminPendingFile}
-              onClearPendingFile={() => setAdminPendingFile(null)}
-              onSelectLocalFile={handleAdminLocalFileSelect}
-            />
+            activeAdminTicket ? (
+              <ChatComposer
+                channel="admin"
+                inputText={adminInputText}
+                onChangeText={setAdminInputText}
+                onSend={() => handleSendAdminMessage()}
+                placeholder="Message"
+                pendingFile={adminPendingFile}
+                onClearPendingFile={() => setAdminPendingFile(null)}
+                onSelectLocalFile={handleAdminLocalFileSelect}
+              />
+            ) : null
           )}
         </section>
 

@@ -10,23 +10,82 @@ export type SupportCategory =
   | "General Enquiry"
   | string;
 
-export type SupportTicketStatus = "open" | "in_progress" | "resolved";
+export type SupportTicketStatus = "open" | "in_progress" | "resolved" | "closed";
+
+export interface CreateSupportTicketDto {
+  subject: string;
+  description: string;
+  priority?: "low" | "medium" | "high" | "urgent";
+  scheme_id?: string;
+  service_category_id?: string;
+  service_id?: string;
+  attachment_url?: string;
+  attachment_name?: string;
+}
+
+export interface ReplySupportTicketDto {
+  message: string;
+  attachment_url?: string;
+  attachment_name?: string;
+}
+
+export interface SupportTicketMessage {
+  id: string;
+  ticket_id: string;
+  sender_id?: string;
+  sender_role: "admin" | "shop" | "customer" | "user" | string;
+  message: string;
+  attachment_url?: string | null;
+  attachment_name?: string | null;
+  created_at: string;
+  read_at?: string | null;
+}
+
+export interface SupportTicketItem {
+  id: string;
+  ticket_number?: string;
+  subject: string;
+  description?: string;
+  status: SupportTicketStatus;
+  priority?: "low" | "medium" | "high" | "urgent" | string;
+  user_id?: string;
+  user_role?: "shop" | "customer" | string;
+  shop_id?: string;
+  scheme_id?: string | null;
+  service_category_id?: string | null;
+  service_id?: string | null;
+  attachment_url?: string | null;
+  attachment_name?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+  messages?: SupportTicketMessage[];
+  replies?: SupportTicketMessage[];
+  unread_count?: number;
+}
 
 export interface ShopMessageItem {
   id: string;
-  conversation_id: string;
-  sender_role: "admin" | "shop";
+  conversation_id?: string;
+  ticket_id?: string;
+  sender_role: "admin" | "shop" | "customer" | "user" | string;
   sender_user_id?: string;
   body: string;
+  message?: string;
   category?: string | null;
   request_id?: string | null;
+  attachment_url?: string | null;
+  attachment_name?: string | null;
   created_at: string;
   read_at?: string | null;
 }
 
 export interface ShopConversationItem {
   id: string;
-  shop_id: string;
+  shop_id?: string;
+  ticket_number?: string;
+  subject?: string;
+  status?: SupportTicketStatus;
+  description?: string;
   shop?: {
     id: string;
     name?: string;
@@ -38,6 +97,7 @@ export interface ShopConversationItem {
   last_sender_role?: string | null;
   admin_unread_count?: number;
   shop_unread_count?: number;
+  unread_count?: number;
   created_at: string;
   updated_at?: string | null;
 }

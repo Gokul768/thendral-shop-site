@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FiSend,
@@ -29,10 +31,10 @@ import {
   applyChatGetRequestId,
   chatServiceRequestId,
   chatServiceRequestIdMissingReason,
-  formatCustomerVisibleRequestId,
   useServiceRequestStore,
 } from "@/store/request.store";
 import toast from "react-hot-toast";
+import { snapshotChatAttachment, ChatAttachmentSnapshot } from "@/lib/chatAttachmentFile";
 
 interface Props {
   open: boolean;
@@ -78,6 +80,7 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
   const [sendStatus, setSendStatus] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showOrderDocs, setShowOrderDocs] = useState(false);
+  const [pendingFile, setPendingFile] = useState<ChatAttachmentSnapshot | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -156,10 +159,21 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
       );
     } catch (err: unknown) {
       const status = chatHttpStatus(err);
-      pollBlockedRef.current = status === 401 || status === 404;
-      setChatHttpCode(status);
-      setApiUnavailable(status === 404);
-      setChatError(customerChatErrorMessage(err, "Failed to load chat messages"));
+      if (status === 404) {
+        // Deployed backend returns 404 when no messages exist yet for this request_id.
+        // Treat as an empty conversation so the merchant can send the first message.
+        pollBlockedRef.current = false;
+        setChatHttpCode(null);
+        setApiUnavailable(false);
+        setChatError(null);
+        setCanSend(true);
+        setMessages([]);
+      } else {
+        pollBlockedRef.current = status === 401;
+        setChatHttpCode(status);
+        setApiUnavailable(false);
+        setChatError(customerChatErrorMessage(err, "Failed to load chat messages"));
+      }
     }
   }, [request]);
 
@@ -216,7 +230,8 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
     }
 
     const text = (textToSend !== undefined ? textToSend : inputText).trim();
-    if (!text) return;
+    const file = textToSend === undefined ? pendingFile?.file : undefined;
+    if (!text && !file) return;
 
     sendInFlightRef.current = true;
     setIsSending(true);
@@ -224,10 +239,15 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
     try {
       await sendServiceRequestChatMessage({
         request_id: requestId,
-        message: text,
+        message: text || undefined,
+        attachment: file,
       });
 
       setInputText("");
+      setPendingFile((current) => {
+        if (current?.url.startsWith("blob:")) URL.revokeObjectURL(current.url);
+        return null;
+      });
       setShowAttachMenu(false);
       setShowOrderDocs(false);
       setSendStatus({ kind: "success", text: "Message sent" });
@@ -286,48 +306,25 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
   };
 
   const handleLocalFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    const isImage = file.type.startsWith("image/");
-
-    if (!isPdf && !isImage) {
-      toast.error("Please select a supported document (PDF) or image (JPEG, PNG, WebP).");
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file || isSending || sendInFlightRef.current) {
+      input.value = "";
       return;
     }
 
-    const requestId = chatServiceRequestId(request, useServiceRequestStore.getState().requests);
-    if (!requestId) {
-      toast.error(chatServiceRequestIdMissingReason(request));
-      return;
-    }
-
-    setIsSending(true);
-    setSendStatus(null);
     try {
-      await sendServiceRequestChatMessage({
-        request_id: requestId,
-        message: inputText.trim() || undefined,
-        attachment: file,
+      const snapshot = await snapshotChatAttachment(file);
+      setPendingFile((current) => {
+        if (current?.url.startsWith("blob:")) URL.revokeObjectURL(current.url);
+        return snapshot;
       });
-
-      setInputText("");
       setShowAttachMenu(false);
-      setSendStatus({ kind: "success", text: "Attachment sent" });
-      toast.success("Attachment sent");
-      await fetchMessages();
+      toast.success(`Attached "${snapshot.name}" (${snapshot.size})`);
     } catch (err: unknown) {
-      const status = chatHttpStatus(err);
-      setChatHttpCode(status);
-      setApiUnavailable(status === 404);
-      const errorMsg = customerChatErrorMessage(err, "Failed to send attachment");
-      setSendStatus({ kind: "error", text: errorMsg });
-      setChatError(errorMsg);
-      toast.error(errorMsg);
+      toast.error(err instanceof Error ? err.message : "This file could not be read.");
     } finally {
-      setIsSending(false);
-      e.target.value = "";
+      input.value = "";
     }
   };
 
@@ -337,16 +334,21 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
   };
 
   const handleDownload = (name: string, url: string) => {
+    if (!url || url === "#") {
+      toast.error("This document is not available. The link may have expired.");
+      return;
+    }
     try {
       const link = document.createElement("a");
       link.href = url;
       link.download = name;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      toast.success(`Downloaded ${name}`);
     } catch {
-      toast.error("Download failed");
+      toast.error("This document could not be opened.");
     }
   };
 
@@ -369,9 +371,6 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h3 className="text-sm font-bold truncate">{request.customerName}</h3>
-                <span className="rounded bg-white/20 px-1.5 py-0.2 text-[10px] font-mono">
-                  #{formatCustomerVisibleRequestId(request, 6)}
-                </span>
               </div>
               <p className="text-[11px] text-white/80 truncate">
                 {request.serviceName} •{" "}
@@ -433,7 +432,7 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
             <div className="flex items-center gap-2 truncate">
               <FiInfo className="h-3.5 w-3.5 shrink-0 text-[#1677FF]" />
               <span className="truncate">
-                Order Chat • Direct communication for #{formatCustomerVisibleRequestId(request)}
+                Order Chat • Direct communication
               </span>
             </div>
             <span className="font-semibold capitalize text-[#1677FF]">{request.status}</span>
@@ -444,7 +443,7 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
         <div className="flex-1 overflow-y-auto bg-slate-50/60 p-4 space-y-3 dark:bg-slate-950/60">
           <div className="text-center my-2">
             <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400 shadow-2xs">
-              TODAY • ORDER #{formatCustomerVisibleRequestId(request)}
+              TODAY
             </span>
           </div>
 
@@ -497,8 +496,8 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
                           ) : (
                             <FiImage className="h-4 w-4 shrink-0 text-blue-300" />
                           )}
-                          <span className="truncate font-semibold text-[11px]">
-                            {msg.attachment.name}
+                          <span className="break-all font-semibold text-[11px]">
+                            {msg.attachment.name || "Document"}
                           </span>
                         </div>
                         <button
@@ -623,11 +622,38 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
               <span>Order completed. Chat and documents archived in read-only mode.</span>
             </div>
           ) : (
+            <div>
+            {pendingFile && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/80 p-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                <div className="flex min-w-0 items-center gap-2">
+                  {pendingFile.type === "image" ? (
+                    <img src={pendingFile.url} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+                  ) : (
+                    <FiFileText className="h-4 w-4 shrink-0 text-[#1677FF]" />
+                  )}
+                  <span className="min-w-0 break-all font-medium">{pendingFile.name}</span>
+                  <span className="shrink-0 text-[10px] text-slate-500">({pendingFile.size})</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPendingFile((current) => {
+                      if (current?.url.startsWith("blob:")) URL.revokeObjectURL(current.url);
+                      return null;
+                    })
+                  }
+                  className="rounded-md p-1 text-slate-500"
+                  title="Remove attachment"
+                >
+                  <FiX className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="application/pdf,.pdf,.doc,.docx,.png,.jpg,.jpeg"
+                accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
                 onChange={handleLocalFile}
                 className="hidden"
               />
@@ -696,13 +722,14 @@ export default function CustomerChatDrawer({ open, onClose, request }: Props) {
               <button
                 type="button"
                 onClick={() => void handleSend()}
-                disabled={!inputText.trim() || sendBlocked || isSending}
+                disabled={(!inputText.trim() && !pendingFile) || sendBlocked || isSending}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0E63D8] hover:bg-[#0B51B3] text-white shadow-md active:scale-95 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                 title="Send Message"
                 aria-label="Send Message"
               >
                 <FiSend className="h-5 w-5 translate-x-[1px]" />
               </button>
+            </div>
             </div>
           )}
         </div>

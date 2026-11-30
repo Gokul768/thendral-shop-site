@@ -1,13 +1,44 @@
 "use client";
 
 import { ReactNode, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { usePathname } from "next/navigation";
 import { ThemeProvider } from "@/components/common/provider/theme-provider";
 import { useAuthStore } from "@/store/authStore";
-import FCMNotification from "@/components/FCMNotification";
-import AndroidBackSwipe from "@/components/common/AndroidBackSwipe";
+
+const FCMNotification = dynamic(() => import("@/components/FCMNotification"), {
+  ssr: false,
+});
+
+const NativePushRegistration = dynamic(() => import("@/components/NativePushRegistration"), {
+  ssr: false,
+});
+
+// Capacitor is only needed after the Android WebView check. Keep it out of the
+// login/OTP first-load bundle; the component still mounts everywhere else.
+const AndroidBackSwipe = dynamic(() => import("@/components/common/AndroidBackSwipe"), {
+  ssr: false,
+});
+
+// These screens render the same markup before and after auth hydration.
+// Other routes keep the existing gate so dashboard auth state cannot flash.
+const IMMEDIATE_SHELL_ROUTES = new Set(["/login", "/otp"]);
+
+function AuthenticatedFCM() {
+  const accessToken = useAuthStore((s) => s.accessToken);
+  if (!accessToken) return null;
+  return (
+    <>
+      <FCMNotification />
+      <NativePushRegistration />
+    </>
+  );
+}
 
 export default function AppProviders({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const [hydrated, setHydrated] = useState(false);
+  const renderShellImmediately = IMMEDIATE_SHELL_ROUTES.has(pathname || "");
 
   useEffect(() => {
     // 🧹 Cleanup stale/orphaned plain text keys from older versions
@@ -52,6 +83,44 @@ export default function AppProviders({ children }: { children: ReactNode }) {
       }
     };
 
+    const native = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    const isNative = Boolean(native?.isNativePlatform?.());
+    if (isNative) {
+      document.documentElement.classList.add("capacitor-native");
+    }
+    const scrollFocusedField = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)) {
+        return;
+      }
+      if (target.type === "file" || target.type === "checkbox" || target.type === "radio") return;
+      window.setTimeout(() => {
+        const scroller = target.closest("[data-dashboard-main='true']");
+        if (!(scroller instanceof HTMLElement)) return;
+        const field = target.getBoundingClientRect();
+        const frame = scroller.getBoundingClientRect();
+        const nav = document.querySelector("[data-mobile-bottom-nav='true']");
+        const navHeight = nav instanceof HTMLElement && getComputedStyle(nav).display !== "none"
+          ? nav.getBoundingClientRect().height
+          : 0;
+        const keyboardOverlap = Number.parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue("--tb-keyboard-overlap"),
+        ) || 0;
+        const viewport = window.visualViewport;
+        const viewportShrink = viewport ? Math.max(0, window.innerHeight - (viewport.height + viewport.offsetTop)) : 0;
+        const covered = Math.max(keyboardOverlap, viewportShrink, navHeight);
+        const visibleBottom = Math.min(window.innerHeight, frame.bottom) - covered - 12;
+        if (field.bottom > visibleBottom) {
+          scroller.scrollTop += field.bottom - visibleBottom;
+        } else if (field.top < frame.top + 8) {
+          scroller.scrollTop -= frame.top + 8 - field.top;
+        }
+      }, 280);
+    };
+    if (isNative) {
+      document.addEventListener("focusin", scrollFocusedField);
+    }
+
     window.addEventListener("storage", handleStorageChange);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
@@ -61,14 +130,17 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 
     return () => {
       clearTimeout(timer);
+      if (isNative) {
+        document.removeEventListener("focusin", scrollFocusedField);
+      }
       window.removeEventListener("storage", handleStorageChange);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, []);
 
-  // During SSR and until hydration is complete, show a consistent non-interactive view
-  // to prevent hydration mismatches.
-  if (!hydrated) {
+  // Dashboard and other persisted-auth screens stay behind this gate.
+  // Login and OTP do not read persisted auth during render, so they paint immediately.
+  if (!hydrated && !renderShellImmediately) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white dark:bg-gray-900">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-green-500" />
@@ -78,8 +150,8 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 
   return (
     <ThemeProvider>
-      <FCMNotification />
-      <AndroidBackSwipe />
+      <AuthenticatedFCM />
+      {hydrated ? <AndroidBackSwipe /> : null}
       {children}
     </ThemeProvider>
   );

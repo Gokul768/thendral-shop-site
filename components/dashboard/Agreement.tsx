@@ -11,8 +11,9 @@ interface AgreementDialogProps {
 }
 
 export default function AgreementDialog({ onAccept }: AgreementDialogProps) {
-    const { user } = useAuthStore();
-    const { shop, setShop } = useShopStore();
+    const user = useAuthStore((s) => s.user);
+    const shop = useShopStore((s) => s.shop);
+    const setShop = useShopStore((s) => s.setShop);
     const [isSigned, setIsSigned] = useState(false);
     const [isAgreed, setIsAgreed] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);

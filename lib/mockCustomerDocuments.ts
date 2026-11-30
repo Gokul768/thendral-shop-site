@@ -79,8 +79,6 @@ export function createSvgDocument(
 }
 
 export function getDefaultMockDocuments(requestId: string, customerName = "Applicant"): CustomerDocumentItem[] {
-  const shortId = requestId.slice(0, 6).toUpperCase();
-
   return [
     {
       id: `doc-${requestId}-aadhaar`,
@@ -106,7 +104,7 @@ export function getDefaultMockDocuments(requestId: string, customerName = "Appli
       name: "Smart Family Card / Ration Card",
       type: "ration_card",
       label: "Family Proof",
-      fileName: `smart_card_${shortId}.png`,
+      fileName: "smart_card.png",
       fileSize: "850 KB",
       uploadedAt: "Uploaded today at 10:16 AM",
       status: "submitted",
@@ -116,7 +114,7 @@ export function getDefaultMockDocuments(requestId: string, customerName = "Appli
         "Tamil Nadu Smart Family Card",
         [
           { label: "Card Holder", value: customerName },
-          { label: "Card No", value: `03/G/${shortId}/8812` },
+          { label: "Card No", value: "03/G/8812" },
           { label: "Taluk", value: "Coimbatore South" },
           { label: "Family Units", value: "4 (Adults: 2, Children: 2)" },
           { label: "FPS Code", value: "FP-44120" },
@@ -129,7 +127,7 @@ export function getDefaultMockDocuments(requestId: string, customerName = "Appli
       name: "Passport Size Photograph",
       type: "photo",
       label: "Applicant Photo",
-      fileName: `photo_${shortId}.jpg`,
+      fileName: "photo.jpg",
       fileSize: "320 KB",
       uploadedAt: "Uploaded today at 10:18 AM",
       status: "verified",
@@ -151,7 +149,7 @@ export function getDefaultMockDocuments(requestId: string, customerName = "Appli
       name: "Proof of Address (Electricity Bill / EB)",
       type: "address_proof",
       label: "Address Proof",
-      fileName: `tneb_bill_${shortId}.pdf`,
+      fileName: "tneb_bill.pdf",
       fileSize: "1.1 MB",
       uploadedAt: "Uploaded today at 10:20 AM",
       status: "submitted",
@@ -161,7 +159,7 @@ export function getDefaultMockDocuments(requestId: string, customerName = "Appli
         "TANGEDCO Electricity Consumer Bill",
         [
           { label: "Consumer Name", value: customerName },
-          { label: "Service No", value: `04-122-${shortId}-9` },
+          { label: "Service No", value: "04-122-9" },
           { label: "Address", value: "12/A, Gandhi Street, RS Puram, Coimbatore" },
           { label: "Status", value: "Paid - Verified" },
         ],

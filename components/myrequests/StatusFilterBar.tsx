@@ -20,7 +20,15 @@ export function matchesTakenFilter(
   request: ServiceRequest,
   _channel: StatusFilterChannel = "online",
 ): boolean {
-  if (request.status === "upcoming" || request.status === "rejected") return false;
+  if (
+    request.status === "upcoming" ||
+    request.status === "rejected" ||
+    (request.status as string) === "needs_reassignment" ||
+    Boolean(request.unassigned_at) ||
+    request.unserved_reason === "unassigned_by_shop"
+  ) {
+    return false;
+  }
   return TAKEN_STATUSES.has(request.status);
 }
 
@@ -31,7 +39,7 @@ export function matchesUpcomingFilter(
   if (channel === "direct_visit") {
     return request.status === "upcoming";
   }
-  return request.status === "upcoming";
+  return request.status === "upcoming" || request.status === "accepted";
 }
 
 interface StatusFilterBarProps {
@@ -49,6 +57,7 @@ export default function StatusFilterBar({
   requests,
   channel = "online",
 }: StatusFilterBarProps) {
+  const isOnline = channel === "online";
   const statusCounts = {
     all: requests.length,
     upcoming: requests.filter((r) => matchesUpcomingFilter(r, channel)).length,
@@ -60,33 +69,67 @@ export default function StatusFilterBar({
   };
 
   // Main operational workflow stages (All Orders & Pending removed per request)
-  const stageFilters = [
-    {
-      id: "taken" as const,
-      label: "Taken Orders",
-      count: statusCounts.taken,
-      icon: FiPackage,
-      highlight: true,
-    },
-    {
-      id: "active" as const,
-      label: "Processing",
-      count: statusCounts.active,
-      icon: FiClock,
-    },
-    {
-      id: "applied" as const,
-      label: "Applied",
-      count: statusCounts.applied,
-      icon: FiCheckCircle,
-    },
-    {
-      id: "completed" as const,
-      label: "Completed",
-      count: statusCounts.completed,
-      icon: FiCheck,
-    },
-  ];
+  const stageFilters = isOnline
+    ? [
+        {
+          id: "upcoming" as const,
+          label: "Upcoming",
+          count: statusCounts.upcoming,
+          icon: FiClock,
+          highlight: statusCounts.upcoming > 0,
+        },
+        {
+          id: "active" as const,
+          label: "Processing",
+          count: statusCounts.active,
+          icon: FiClock,
+        },
+        {
+          id: "applied" as const,
+          label: "Applied",
+          count: statusCounts.applied,
+          icon: FiCheckCircle,
+        },
+        {
+          id: "completed" as const,
+          label: "Completed",
+          count: statusCounts.completed,
+          icon: FiCheck,
+        },
+        {
+          id: "taken" as const,
+          label: "All Taken",
+          count: statusCounts.taken,
+          icon: FiPackage,
+        },
+      ]
+    : [
+        {
+          id: "taken" as const,
+          label: "Taken Orders",
+          count: statusCounts.taken,
+          icon: FiPackage,
+          highlight: true,
+        },
+        {
+          id: "active" as const,
+          label: "Processing",
+          count: statusCounts.active,
+          icon: FiClock,
+        },
+        {
+          id: "applied" as const,
+          label: "Applied",
+          count: statusCounts.applied,
+          icon: FiCheckCircle,
+        },
+        {
+          id: "completed" as const,
+          label: "Completed",
+          count: statusCounts.completed,
+          icon: FiCheck,
+        },
+      ];
 
   return (
     <div className="w-full min-w-0 mb-4">

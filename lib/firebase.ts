@@ -1,5 +1,5 @@
-import { initializeApp, getApps, getApp } from "firebase/app";
-import { getMessaging, getToken, onMessage, Messaging, MessagePayload } from "firebase/messaging";
+import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
+import { getMessaging, getToken, isSupported, onMessage, Messaging, MessagePayload } from "firebase/messaging";
 
 const firebaseConfig = {
     apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -10,18 +10,48 @@ const firebaseConfig = {
     appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
 };
 
-// Initialize Firebase only if config is present
-const isConfigValid = !!process.env.NEXT_PUBLIC_FIREBASE_API_KEY && !!process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+const vapidKey = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY?.trim() ?? "";
 
-const app = typeof window !== "undefined" && isConfigValid
-    ? (getApps().length > 0 ? getApp() : initializeApp(firebaseConfig))
-    : null;
+const isConfigValid = [
+    firebaseConfig.apiKey,
+    firebaseConfig.authDomain,
+    firebaseConfig.projectId,
+    firebaseConfig.storageBucket,
+    firebaseConfig.messagingSenderId,
+    firebaseConfig.appId,
+    vapidKey,
+].every((value) => typeof value === "string" && value.trim().length > 0);
+
+function createFirebaseApp(): FirebaseApp | null {
+    if (typeof window === "undefined" || !isConfigValid) return null;
+    try {
+        return getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    } catch (error) {
+        console.warn("⚠️ Firebase app initialization failed.", error);
+        return null;
+    }
+}
+
+const app = createFirebaseApp();
 
 let messaging: Messaging | undefined;
 
-if (typeof window !== "undefined" && app) {
-    messaging = getMessaging(app);
-}
+// Never call getMessaging() at import time. Unsupported browsers throw.
+const messagingReady: Promise<Messaging | undefined> = (async () => {
+    if (!app) return undefined;
+    try {
+        const supported = await isSupported();
+        if (!supported) {
+            console.warn("⚠️ Firebase Messaging is not supported in this browser.");
+            return undefined;
+        }
+        messaging = getMessaging(app);
+        return messaging;
+    } catch (error) {
+        console.warn("⚠️ Firebase Messaging could not be initialized in this browser.", error);
+        return undefined;
+    }
+})();
 
 /**
  * Explicitly request the browser's notification permission.
@@ -56,7 +86,13 @@ export const requestForToken = async () => {
         return;
     }
 
-    if (!messaging) {
+    if (!("serviceWorker" in navigator) || !("Notification" in window)) {
+        console.warn("⚠️ This browser cannot register the FCM service worker.");
+        return;
+    }
+
+    const messagingInstance = await messagingReady;
+    if (!messagingInstance) {
         console.warn("⚠️ Firebase Messaging is not initialized. Check if background notifications are supported in this browser.");
         return;
     }
@@ -64,8 +100,8 @@ export const requestForToken = async () => {
     try {
         // Register the Firebase SW explicitly with its own scope so it doesn't
         // conflict with any other service worker (e.g. sw.js).
-        const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
-            scope: '/firebase-cloud-messaging-push-scope',
+        const registration = await navigator.serviceWorker.register("/firebase-messaging-sw.js", {
+            scope: "/firebase-cloud-messaging-push-scope",
         });
 
         // Wait for THIS specific registration to become active — NOT navigator.serviceWorker.ready,
@@ -77,9 +113,9 @@ export const requestForToken = async () => {
             }
             const sw = registration.installing || registration.waiting;
             if (sw) {
-                sw.addEventListener('statechange', function handler() {
-                    if (sw.state === 'activated') {
-                        sw.removeEventListener('statechange', handler);
+                sw.addEventListener("statechange", function handler() {
+                    if (sw.state === "activated") {
+                        sw.removeEventListener("statechange", handler);
                         resolve();
                     }
                 });
@@ -88,8 +124,8 @@ export const requestForToken = async () => {
             }
         });
 
-        const currentToken = await getToken(messaging, {
-            vapidKey: process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY,
+        const currentToken = await getToken(messagingInstance, {
+            vapidKey,
             serviceWorkerRegistration: registration,
         });
 
@@ -105,8 +141,9 @@ export const requestForToken = async () => {
 
 
 export const onMessageListener = async (callback: (payload: MessagePayload) => void) => {
-    if (!messaging) return;
-    return onMessage(messaging, (payload) => {
+    const messagingInstance = await messagingReady;
+    if (!messagingInstance) return;
+    return onMessage(messagingInstance, (payload) => {
         console.log("On Message Listener:", payload);
         callback(payload);
     });

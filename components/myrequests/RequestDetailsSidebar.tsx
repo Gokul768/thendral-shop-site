@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { ServiceRequest } from "@/types/myrequest";
 import {
   FiAlertCircle,
@@ -33,12 +34,12 @@ import {
 import RequestActionFooter from "./RequestActionFooter";
 import toast from "react-hot-toast";
 import { useShopStore } from "@/store/shopStore";
+import { uploadAcknowledgment } from "@/lib/api";
 import {
   ONLINE_CLAIM_QUEUE_ID_REQUIRED_MESSAGE,
   ONLINE_TRACKING_RECORD_ID_REQUIRED_MESSAGE,
   claimRequestId,
   customerVisibleRequestId,
-  formatCustomerVisibleRequestId,
   onlineTrackingRecordId,
   queueActionId,
   QUEUE_ID_REQUIRED_MESSAGE,
@@ -56,7 +57,7 @@ import ShopOrderSlaActions from "./ShopOrderSlaActions";
 import ShopPhonePePayment from "./ShopPhonePePayment";
 import OnlineReturnFileBanner from "./OnlineReturnFileBanner";
 import { useUIStore } from "@/store/ui.store";
-import api from "@/lib/api";
+import api, { onlineActiveOrderCount, onlineClaimLimit } from "@/lib/api";
 import {
   isCustomerUploadedDocument,
   isCustomerCancellationRequested,
@@ -82,10 +83,30 @@ interface Props {
 }
 
 export default function RequestDetailsPage({ request, setShowDetails }: Props) {
-  const { accept, reject, updateStatus, startOrder, claimOnline, uploadOnlineAcknowledgment, payment, updatePriceDetails, initiateHandover, fetchReturnFile } = useServiceRequestStore();
+  const router = useRouter();
+  const accept = useServiceRequestStore((s) => s.accept);
+  const reject = useServiceRequestStore((s) => s.reject);
+  const cancelShopOrder = useServiceRequestStore((s) => s.cancelShopOrder);
+  const updateStatus = useServiceRequestStore((s) => s.updateStatus);
+  const startOrder = useServiceRequestStore((s) => s.startOrder);
+  const claimOnline = useServiceRequestStore((s) => s.claimOnline);
+  const uploadOnlineAcknowledgment = useServiceRequestStore((s) => s.uploadOnlineAcknowledgment);
+  const payment = useServiceRequestStore((s) => s.payment);
+  const updatePriceDetails = useServiceRequestStore((s) => s.updatePriceDetails);
+  const initiateHandover = useServiceRequestStore((s) => s.initiateHandover);
+  const fetchReturnFile = useServiceRequestStore((s) => s.fetchReturnFile);
   const currentRequest =
     useServiceRequestStore((s) => s.requests.find((r) => r.id === request.id || r.queueId === request.id)) || request;
   const shopID = useShopStore((s) => s.shop?.id);
+  const canClaim = useServiceRequestStore((s) => s.availablePoolCanClaim);
+  const capacityLimit = useServiceRequestStore((s) => s.availablePoolCapacityLimit);
+  const requests = useServiceRequestStore((s) => s.requests);
+
+  const hasActiveOnlineOrder = useMemo(() => {
+    const activeCount = onlineActiveOrderCount(requests);
+    const limit = onlineClaimLimit(capacityLimit);
+    return activeCount >= limit || canClaim === false;
+  }, [requests, capacityLimit, canClaim]);
 
   // Modal states & active views
   const [showConfirm, setShowConfirm] = useState(false);
@@ -462,6 +483,18 @@ export default function RequestDetailsPage({ request, setShowDetails }: Props) {
         return;
       }
 
+      if (file) {
+        await uploadAcknowledgment(trackingId, refId, file);
+        useServiceRequestStore.getState().updateLocalRequest(trackingId, (req) => ({
+          ...req,
+          status: "acknowledgment_sent",
+          referenceNumber: refId,
+        }));
+        setShowRef(false);
+        toast.success("Acknowledgment uploaded. Order moved to acknowledgment sent.");
+        return;
+      }
+
       await updateStatus({
         request_id: trackingId,
         shop_id: activeShopId,
@@ -546,11 +579,17 @@ export default function RequestDetailsPage({ request, setShowDetails }: Props) {
   const handleRejectConfirm = async (reason: string) => {
     if (!shopID) return;
     try {
-      await reject(request.id, shopID, reason);
-      toast.success("Request cancelled");
+      if (request.status === "upcoming") {
+        await reject(request.id, shopID, reason);
+        toast.success("Broadcast request declined");
+      } else {
+        const targetId = requestDetailId(request) || request.id;
+        await cancelShopOrder(targetId, reason, shopID);
+        toast.success("Order cancellation submitted successfully");
+      }
       handleClose();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Failed to reject request";
+      const message = err instanceof Error ? err.message : "Failed to cancel request";
       toast.error(message);
     } finally {
       setShowRejectModal(false);
@@ -596,7 +635,15 @@ export default function RequestDetailsPage({ request, setShowDetails }: Props) {
             <button
               type="button"
               onClick={handleAcceptAndStartProcessing}
-              className="flex-1 py-3 rounded-xl bg-[#1677FF] hover:bg-[#0E63D8] text-white font-bold text-sm shadow-sm transition-colors flex items-center justify-center gap-2"
+              disabled={request.deliveryMode === "online_upload" && hasActiveOnlineOrder}
+              title={
+                request.deliveryMode === "online_upload" && hasActiveOnlineOrder
+                  ? "This shop cannot claim another online upload order while an active order is in progress"
+                  : request.deliveryMode === "online_upload"
+                    ? "Claim Order"
+                    : "Accept Request"
+              }
+              className="flex-1 py-3 rounded-xl bg-[#1677FF] hover:bg-[#0E63D8] text-white font-bold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <FiCheck className="w-4 h-4 stroke-[2.5]" />
               <span>{request.deliveryMode === "online_upload" ? "Claim Order" : "Accept Request"}</span>
@@ -927,7 +974,6 @@ export default function RequestDetailsPage({ request, setShowDetails }: Props) {
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Service Request
             </span>
-            <span className="font-mono text-xs text-slate-400">#{formatCustomerVisibleRequestId(request)}</span>
           </div>
           <h2 className="mt-1 flex items-center gap-2 text-lg font-bold text-slate-900 dark:text-white">
             <FiUser className="shrink-0 text-[#1677FF]" />
@@ -946,7 +992,26 @@ export default function RequestDetailsPage({ request, setShowDetails }: Props) {
             {isOnlineUpload ? (
               <button
                 type="button"
-                onClick={() => setShowCustomerChat(true)}
+                onClick={() => {
+                  const targetChatId =
+                    request.id || request.batchRequestId || request.queueId || "";
+                  let returnUrl = "/dashboard/requests";
+                  if (typeof window !== "undefined") {
+                    const pathname = window.location.pathname;
+                    const searchParams = new URLSearchParams(window.location.search);
+                    if (targetChatId && !searchParams.get("id")) {
+                      searchParams.set("id", targetChatId);
+                    }
+                    if (request.deliveryMode === "online_upload" && !searchParams.get("tab")) {
+                      searchParams.set("tab", "online");
+                    }
+                    const qs = searchParams.toString();
+                    returnUrl = qs ? `${pathname}?${qs}` : pathname;
+                  }
+                  router.push(
+                    `/dashboard/messages?id=${encodeURIComponent(targetChatId)}&from=${encodeURIComponent(returnUrl)}`
+                  );
+                }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 transition-colors"
               >
                 <FiMessageSquare className="h-3 w-3" />
@@ -1830,7 +1895,7 @@ export default function RequestDetailsPage({ request, setShowDetails }: Props) {
         )}
         {renderPreparationPanel()}
         {renderStatusAction()}
-        <ShopOrderSlaActions request={currentRequest} onUnassigned={handleClose} />
+        <ShopOrderSlaActions request={currentRequest} />
       </div>
     </div>
   );
@@ -2028,7 +2093,7 @@ export default function RequestDetailsPage({ request, setShowDetails }: Props) {
         {renderPreparationPanel()}
         {renderStatusAction()}
         <div className="px-4 pb-4">
-          <ShopOrderSlaActions request={currentRequest} onUnassigned={handleClose} />
+          <ShopOrderSlaActions request={currentRequest} />
         </div>
       </div>
     </div>

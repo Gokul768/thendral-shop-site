@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Capacitor } from "@capacitor/core";
 import { useUIStore } from "@/store/ui.store";
 
-const EDGE_PX = 72;
+const EDGE_PX = 24;
 const MIN_DISTANCE_PX = 48;
 const STACK_KEY = "tb_android_nav_stack";
 const BACK_FLAG = "tb_android_nav_back";
@@ -101,7 +101,6 @@ export default function AndroidBackSwipe() {
   const pathname = usePathname();
   const router = useRouter();
   const routerRef = useRef(router);
-  const edgeRef = useRef<HTMLDivElement | null>(null);
   const lastNavAtRef = useRef(0);
   const [enabled, setEnabled] = useState(false);
   routerRef.current = router;
@@ -121,8 +120,6 @@ export default function AndroidBackSwipe() {
     let startX = 0;
     let startY = 0;
     let lastDx = 0;
-    let lastX = 0;
-    let lastY = 0;
     let tracking = false;
     let lockedHorizontal = false;
     let navigated = false;
@@ -157,6 +154,10 @@ export default function AndroidBackSwipe() {
     const consumeAndroidBackSwipe = () => {
       if (overlayBlocksSwipe()) return false;
       if (isIgnoredTarget(document.activeElement)) return false;
+      if (document.querySelector("[data-chat-thread='open']")) {
+        window.dispatchEvent(new Event("tb-chat-thread-back"));
+        return true;
+      }
       const prev = resolveBackTarget();
       if (!prev) return false;
       return navigateBackTo(prev);
@@ -179,19 +180,22 @@ export default function AndroidBackSwipe() {
         reset();
         return;
       }
+      if (event.target instanceof Element && event.target.closest("[data-mobile-bottom-nav='true']")) {
+        reset();
+        return;
+      }
       const touch = event.touches[0];
       if (touch.clientX > EDGE_PX) {
         reset();
         return;
       }
-      if (!resolveBackTarget()) {
+      const threadOpen = Boolean(document.querySelector("[data-chat-thread='open']"));
+      if (!threadOpen && !resolveBackTarget()) {
         reset();
         return;
       }
       startX = touch.clientX;
       startY = touch.clientY;
-      lastX = touch.clientX;
-      lastY = touch.clientY;
       lastDx = 0;
       tracking = true;
       lockedHorizontal = false;
@@ -204,8 +208,6 @@ export default function AndroidBackSwipe() {
       const dx = touch.clientX - startX;
       const dy = Math.abs(touch.clientY - startY);
       lastDx = dx;
-      lastX = touch.clientX;
-      lastY = touch.clientY;
       if (!lockedHorizontal && dy > 28 && dy > dx) {
         reset();
         return;
@@ -220,18 +222,6 @@ export default function AndroidBackSwipe() {
       if (!tracking) return;
       if (event.changedTouches.length === 1) {
         lastDx = event.changedTouches[0].clientX - startX;
-        lastX = event.changedTouches[0].clientX;
-        lastY = event.changedTouches[0].clientY;
-      }
-      const wasSwipe = lockedHorizontal && lastDx >= MIN_DISTANCE_PX;
-      if (!wasSwipe && edgeRef.current && Math.abs(lastDx) < 10 && Math.abs(lastY - startY) < 10) {
-        const overlay = edgeRef.current;
-        overlay.style.pointerEvents = "none";
-        const below = document.elementFromPoint(lastX, lastY);
-        overlay.style.pointerEvents = "auto";
-        reset();
-        if (below instanceof HTMLElement) below.click();
-        return;
       }
       maybeNavigate();
     };
@@ -263,21 +253,5 @@ export default function AndroidBackSwipe() {
     };
   }, [enabled]);
 
-  if (!enabled) return null;
-
-  return (
-    <div
-      ref={edgeRef}
-      data-back-swipe-edge="true"
-      aria-hidden="true"
-      className="fixed z-[45] lg:hidden"
-      style={{
-        left: 0,
-        top: "calc(env(safe-area-inset-top, 0px) + 56px)",
-        bottom: "72px",
-        width: "48px",
-        touchAction: "none",
-      }}
-    />
-  );
+  return null;
 }

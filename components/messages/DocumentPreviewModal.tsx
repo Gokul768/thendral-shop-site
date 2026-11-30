@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   FiDownload,
   FiFileText,
@@ -28,20 +28,37 @@ export interface DocumentPreviewModalProps {
 export function DocumentPreviewModal({ doc, onClose }: DocumentPreviewModalProps) {
   const [zoomLevel, setZoomLevel] = useState(1);
   const [rotation, setRotation] = useState(0);
+  const [loadError, setLoadError] = useState(false);
+
+  useEffect(() => {
+    setLoadError(false);
+    setZoomLevel(1);
+    setRotation(0);
+  }, [doc?.url]);
 
   if (!doc) return null;
 
+  const isPdf =
+    doc.type === "pdf" ||
+    doc.name.toLowerCase().endsWith(".pdf") ||
+    doc.url.toLowerCase().includes(".pdf");
+
   const handleDownload = () => {
+    if (!doc.url || doc.url === "#") {
+      toast.error("This document is not available. The link may have expired.");
+      return;
+    }
     try {
       const link = document.createElement("a");
       link.href = doc.url;
       link.download = doc.name;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      toast.success(`Downloading ${doc.name}`);
     } catch {
-      toast.error("Could not download file.");
+      toast.error("This document could not be opened.");
     }
   };
 
@@ -55,7 +72,7 @@ export function DocumentPreviewModal({ doc, onClose }: DocumentPreviewModalProps
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-6 backdrop-blur-xs animate-in fade-in duration-150">
       <div className="flex h-[90vh] max-h-[820px] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 animate-in zoom-in-95 duration-150">
         {/* Top Control Bar */}
-        <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-blue-50/60 to-white dark:from-slate-900 dark:to-slate-850 px-4">
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-blue-50/60 to-white dark:from-slate-900 dark:to-slate-800 px-4">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#1677FF]/10 text-[#1677FF] dark:bg-blue-950/60 dark:text-blue-400 shrink-0">
               <FiFileText className="h-4 w-4" />
@@ -124,17 +141,26 @@ export function DocumentPreviewModal({ doc, onClose }: DocumentPreviewModalProps
             }}
             className="transition-transform duration-200 shadow-lg rounded-xl overflow-hidden bg-white max-w-full"
           >
-            {doc.url && doc.url !== "#" ? (
+            {loadError || !doc.url || doc.url === "#" ? (
+              <div className="p-12 text-center text-slate-600 dark:text-slate-300">
+                <FiFileText className="mx-auto h-12 w-12 text-slate-400" />
+                <p className="mt-2 text-xs font-semibold">This document could not be opened.</p>
+                <p className="mt-1 text-[11px] text-slate-500">The link may have expired or is inaccessible.</p>
+              </div>
+            ) : isPdf ? (
+              <iframe
+                src={doc.url}
+                title={doc.name}
+                className="w-[82vw] max-w-3xl h-[68vh] border-0 rounded-xl bg-white"
+                onError={() => setLoadError(true)}
+              />
+            ) : (
               <img
                 src={doc.url}
                 alt={doc.name}
                 className="max-h-[70vh] object-contain"
+                onError={() => setLoadError(true)}
               />
-            ) : (
-              <div className="p-12 text-center text-slate-500">
-                <FiFileText className="mx-auto h-12 w-12 text-slate-400" />
-                <p className="mt-2 text-xs font-semibold">Preview not available</p>
-              </div>
             )}
           </div>
         </div>

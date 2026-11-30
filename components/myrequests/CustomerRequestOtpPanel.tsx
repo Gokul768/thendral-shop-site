@@ -137,20 +137,11 @@ export default function CustomerRequestOtpPanel({
   // Render verified state if request is already active/processing
   if (isVerified) {
     return (
-      <section className="rounded-3xl border border-[#B7F0D0] bg-[#EFFCF7] p-4 sm:p-5 shadow-2xs dark:border-emerald-900/60 dark:bg-emerald-950/20">
-        <div className="flex items-center gap-3">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 dark:bg-emerald-900/60 dark:text-emerald-400">
-            <FiCheckCircle className="h-4 w-4 stroke-[2.2]" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-emerald-300">
-              Customer Request OTP Verified
-            </h3>
-            <p className="mt-0.5 text-xs text-emerald-700 dark:text-emerald-400">
-              Citizen presence verified. Processing workspace is active.
-            </p>
-          </div>
-        </div>
+      <section className="rounded-2xl border border-emerald-900/60 bg-[#072418] px-4 py-3 flex items-center gap-2.5 shadow-xs">
+        <FiCheckCircle className="h-5 w-5 text-emerald-400 shrink-0 stroke-[2.2]" />
+        <h3 className="text-sm font-bold text-emerald-400">
+          Customer OTP Verified
+        </h3>
       </section>
     );
   }
@@ -220,34 +211,36 @@ export default function CustomerRequestOtpPanel({
   };
 
   return (
-    <section className="rounded-3xl border border-slate-100 bg-white p-4 sm:p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+    <section className="rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111726] p-4 sm:p-5 shadow-xs">
       {/* Header: Shield Icon + Title + Subtitle */}
       <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-50 text-[#1677FF] dark:bg-blue-950/60 shadow-2xs">
+        <div className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 border border-blue-200 text-[#1677FF] dark:bg-[#1a233a] dark:border-blue-500/30 dark:text-blue-400 shadow-2xs">
           <FiShield className="h-5 w-5 stroke-[2]" />
         </div>
         <div className="min-w-0 flex-1">
-          <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">
+          <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-tight">
             Customer Request OTP
           </h3>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Ask the citizen for the 6-digit code on their app for this request. This is separate from the shop login OTP.
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Enter 6-digit code from citizen&apos;s app
           </p>
         </div>
       </div>
 
       <form onSubmit={handleVerifyOtp} className="mt-4">
         {/* OTP Label */}
-        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
           OTP
         </label>
 
-        <div className="grid grid-cols-6 gap-2 sm:gap-2.5 max-w-sm">
+        <div className="grid grid-cols-6 gap-2 sm:gap-2.5 max-w-sm mx-auto">
           {digits.map((digit, index) => (
             <div
               key={index}
-              className={`tb-otp-digit relative h-12 w-full min-w-0 rounded-2xl border ${
-                digit ? "is-filled" : ""
+              className={`tb-otp-digit relative h-12 sm:h-13 w-full min-w-0 rounded-xl border transition-all ${
+                digit
+                  ? "is-filled border-blue-500 bg-blue-50/50 dark:border-blue-500/80 dark:bg-[#101828]"
+                  : "border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-[#0c121e]"
               } ${isSubmitting ? "opacity-60" : ""}`}
             >
               <input
@@ -277,7 +270,7 @@ export default function CustomerRequestOtpPanel({
                 }}
                 className="tb-otp-digit-input"
               />
-              <span className="tb-otp-digit-value" aria-hidden="true">
+              <span className="tb-otp-digit-value text-slate-900 dark:text-white font-mono font-bold text-lg" aria-hidden="true">
                 {digit}
               </span>
             </div>
@@ -286,7 +279,7 @@ export default function CustomerRequestOtpPanel({
 
         {/* Error message if invalid */}
         {errorMessage && (
-          <p className="mt-2 text-xs font-medium text-rose-600 dark:text-rose-400">
+          <p className="mt-2 text-xs font-medium text-rose-500 dark:text-rose-400 text-center">
             {errorMessage}
           </p>
         )}
@@ -296,10 +289,10 @@ export default function CustomerRequestOtpPanel({
           type="submit"
           disabled={!isValidLength || isSubmitting}
           aria-disabled={!isValidLength || isSubmitting}
-          className={`w-full h-12 rounded-2xl font-semibold text-sm sm:text-base mt-3.5 flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer ${
+          className={`w-full h-12 rounded-xl font-bold text-sm sm:text-base mt-4 flex items-center justify-center gap-2 transition-all shadow-md cursor-pointer ${
             isValidLength && !isSubmitting
-              ? "bg-[#1677FF] text-white hover:bg-[#0E63D8] active:scale-[0.99] shadow-blue-500/20 shadow-md"
-              : "bg-slate-200 text-slate-400 cursor-not-allowed dark:bg-slate-800 dark:text-slate-500"
+              ? "bg-[#2563EB] text-white hover:bg-blue-600 active:scale-[0.99] shadow-blue-500/25"
+              : "bg-slate-100 text-slate-400 border border-slate-200 dark:bg-slate-800/80 dark:text-slate-500 dark:border-slate-700/50 cursor-not-allowed"
           }`}
         >
           {isSubmitting ? (
@@ -323,14 +316,14 @@ export default function CustomerRequestOtpPanel({
         </button>
 
         {/* Didn't receive code? Resend OTP footer */}
-        <div className="mt-3 text-center">
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+        <div className="mt-3.5 text-center">
+          <span className="text-xs text-slate-400 font-medium">
             Didn&apos;t receive code?{" "}
           </span>
           <button
             type="button"
             onClick={handleResendOtp}
-            className="text-xs font-bold text-[#1677FF] hover:underline cursor-pointer transition-colors"
+            className="text-xs font-bold text-[#3B82F6] hover:underline cursor-pointer transition-colors"
           >
             Resend OTP
           </button>

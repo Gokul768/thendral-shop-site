@@ -31,6 +31,8 @@ Thumbs.db
 *.p12
 *.pfx
 local.properties
+google-services.json
+google-services*.json
 
 # VS Code settings
 .vscode/

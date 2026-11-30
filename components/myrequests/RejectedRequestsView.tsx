@@ -24,7 +24,7 @@ interface Props {
 
 export default function RejectedRequestsView({ requests, onSelectRequest }: Props) {
   const rejectedRequests = useMemo(() => {
-    return requests.filter((r) => r.status === "rejected");
+    return requests.filter((r) => r.status === "rejected" || (r.status as string) === "cancelled_by_shop");
   }, [requests]);
 
   const [subFilter, setSubFilter] = useState<"all" | "shop_pre" | "shop_abandon" | "customer">("all");
@@ -32,7 +32,7 @@ export default function RejectedRequestsView({ requests, onSelectRequest }: Prop
 
   const metrics = useMemo(() => {
     const shopPre = rejectedRequests.filter((r) => r.rejectionType === "pre_acceptance" || (!r.rejectionType && r.rejectionSource === "shop"));
-    const shopAbandon = rejectedRequests.filter((r) => r.rejectionType === "work_abandonment");
+    const shopAbandon = rejectedRequests.filter((r) => r.rejectionType === "work_abandonment" || (r.status as string) === "cancelled_by_shop");
     const customer = rejectedRequests.filter((r) => r.rejectionSource === "customer" || r.rejectionType === "customer_cancellation");
     const pendingAdmin = rejectedRequests.filter((r) => r.adminReviewStatus === "pending");
 
@@ -211,10 +211,6 @@ export default function RejectedRequestsView({ requests, onSelectRequest }: Prop
                     </div>
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                          {req.id}
-                        </span>
-                        <span className="text-slate-300 dark:text-slate-700">•</span>
                         <span className="text-xs text-slate-500">{req.rejectedAt || req.requestedDate}</span>
                       </div>
                       <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">

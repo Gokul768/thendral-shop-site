@@ -14,7 +14,6 @@ export interface OrderDocumentsPickerModalProps {
 export function OrderDocumentsPickerModal({
   open,
   onClose,
-  orderId,
   documents,
   onSelectDocument,
 }: OrderDocumentsPickerModalProps) {
@@ -29,7 +28,7 @@ export function OrderDocumentsPickerModal({
               Order Documents
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Select a document from {orderId ? `Order #${orderId.slice(0, 10)}` : "this request"}
+              Select a document from this request
             </p>
           </div>
           <button
@@ -54,10 +53,10 @@ export function OrderDocumentsPickerModal({
                 <div
                   key={doc.id}
                   onClick={() => onSelectDocument(doc)}
-                  className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white p-2.5 transition hover:bg-blue-50/40 hover:border-[#1677FF] cursor-pointer dark:border-slate-800 dark:bg-slate-850 dark:hover:border-blue-500"
+                  className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white p-2.5 transition hover:bg-blue-50/40 hover:border-[#1677FF] cursor-pointer dark:border-slate-800 dark:bg-slate-800 dark:hover:border-blue-500"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/60 text-[#1677FF] dark:text-blue-400 shrink-0">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/60 text-[#0E63D8] dark:text-blue-400 shrink-0">
                       <FiFileText className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
@@ -65,11 +64,11 @@ export function OrderDocumentsPickerModal({
                         {displayName}
                       </p>
                       <p className="text-[10px] text-slate-400 dark:text-slate-400">
-                        {doc.fileSize} • {doc.status}
+                        {doc.fileSize || "Attached Document"}
                       </p>
                     </div>
                   </div>
-                  <span className="rounded-lg bg-blue-50 dark:bg-blue-950/60 px-2 py-1 text-[11px] font-semibold text-[#1677FF] dark:text-blue-400">
+                  <span className="rounded-lg bg-blue-50 dark:bg-blue-950/60 px-2 py-1 text-[11px] font-semibold text-[#0E63D8] dark:text-blue-400">
                     Select
                   </span>
                 </div>

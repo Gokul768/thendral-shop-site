@@ -3,11 +3,13 @@
 import { useState, useEffect, useMemo, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
+import { FiArrowLeft } from "react-icons/fi";
 import { useAuthStore } from "@/store/authStore";
 import { useShopStore } from "@/store/shopStore";
 import { registerUserAndShop, hasAcceptedTerms } from "@/lib/auth";
 import { hasOwnShop } from "@/lib/post-otp-navigation";
 import api, { getShopByUser } from "@/lib/api";
+import { isCapacitorAndroid } from "@/lib/platform";
 import toast from "react-hot-toast";
 import { ENDPOINTS } from "@/lib/endpoints";
 
@@ -89,6 +91,47 @@ function readPlacePredictions(payload: unknown): AutocompletePrediction[] {
   return list.filter((item): item is AutocompletePrediction => Boolean(item && typeof item === "object"));
 }
 
+function isAlreadyRegisteredError(err: unknown): boolean {
+  if (!err) return false;
+  const axiosErr = err as {
+    response?: {
+      status?: number;
+      data?: {
+        message?: string | string[] | { message?: string };
+        error?: string;
+        success?: boolean;
+      };
+    };
+    message?: string;
+  };
+
+  const rawMessages: string[] = [];
+  const dataMsg = axiosErr.response?.data?.message;
+  if (typeof dataMsg === "string") {
+    rawMessages.push(dataMsg);
+  } else if (Array.isArray(dataMsg)) {
+    rawMessages.push(...dataMsg.filter((m): m is string => typeof m === "string"));
+  } else if (dataMsg && typeof dataMsg === "object") {
+    const nested = (dataMsg as { message?: string }).message;
+    if (typeof nested === "string") rawMessages.push(nested);
+  }
+  const dataErr = axiosErr.response?.data?.error;
+  if (typeof dataErr === "string") rawMessages.push(dataErr);
+  if (typeof axiosErr.message === "string") rawMessages.push(axiosErr.message);
+
+  const combined = rawMessages.join(" ").toLowerCase();
+  return (
+    combined.includes("already exist") ||
+    combined.includes("already registered") ||
+    combined.includes("number already") ||
+    combined.includes("user already") ||
+    combined.includes("mobile already") ||
+    combined.includes("phone already") ||
+    combined.includes("duplicate") ||
+    axiosErr.response?.status === 409
+  );
+}
+
 function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -104,8 +147,36 @@ function RegisterForm() {
     user_email_id: user?.email_id || "",
     shop_name: "",
     shop_address: "",
-    shop_mobile_number: "",
+    shop_mobile_number: user?.mobile_number || mobileFromOtp || "",
   });
+
+  const handleNavigateToLogin = (customMobile?: string) => {
+    const targetMobile =
+      customMobile ||
+      form.shop_mobile_number.trim() ||
+      activeMobile ||
+      user?.mobile_number ||
+      mobileFromOtp ||
+      "";
+    useAuthStore.getState().logout();
+    if (targetMobile) {
+      router.push(`/login?mobile=${encodeURIComponent(targetMobile)}`);
+    } else {
+      router.push("/login");
+    }
+  };
+
+  // Sync user details and mobile once auth store hydrates
+  useEffect(() => {
+    if (activeMobile && !form.shop_mobile_number) {
+      setForm((prev) => ({
+        ...prev,
+        shop_mobile_number: activeMobile,
+        user_name: prev.user_name || user?.name || "",
+        user_email_id: prev.user_email_id || user?.email_id || "",
+      }));
+    }
+  }, [activeMobile, user]);
 
   const [shopLat, setShopLat] = useState<number | null>(null);
   const [shopLng, setShopLng] = useState<number | null>(null);
@@ -278,6 +349,7 @@ function RegisterForm() {
       form.user_name.trim() &&
       form.user_email_id.includes("@") &&
       form.shop_name.trim() &&
+      (form.shop_mobile_number.trim() || activeMobile) &&
       form.shop_address.trim().length >= 10 &&
       shopLat !== null &&
       shopLng !== null &&
@@ -339,12 +411,13 @@ function RegisterForm() {
     }
 
     try {
+      const targetMobile = form.shop_mobile_number.trim() || activeMobile;
       const payload = {
         user_name: form.user_name.trim(),
-        user_mobile_number: activeMobile,
+        user_mobile_number: targetMobile,
         user_email_id: form.user_email_id.trim(),
         shop_name: form.shop_name.trim(),
-        shop_mobile_number: form.shop_mobile_number.trim() || activeMobile,
+        shop_mobile_number: targetMobile,
         shop_address: form.shop_address.trim(),
         shop_latitude: lat,
         shop_longitude: lng,
@@ -352,15 +425,28 @@ function RegisterForm() {
 
       const result = await registerUserAndShop(payload);
       const verifiedShop = result?.shop || useShopStore.getState().shop;
-      const ownerId = mapsUserId || activeMobile;
+      const ownerId = mapsUserId || targetMobile;
 
       if (!hasOwnShop(verifiedShop, mapsUserId)) {
         throw new Error("Shop registration could not be confirmed. Please try again.");
       }
 
       toast.success("Profile saved successfully!");
-      router.replace("/dashboard");
+      if (isCapacitorAndroid()) {
+        router.replace("/onboarding/disclaimer");
+      } else {
+        router.replace("/dashboard");
+      }
     } catch (err: unknown) {
+      if (isAlreadyRegisteredError(err)) {
+        const targetMobile = form.shop_mobile_number.trim() || activeMobile;
+        toast.error("This mobile number is already registered. Redirecting to login...", {
+          duration: 3500,
+        });
+        handleNavigateToLogin(targetMobile);
+        return;
+      }
+
       const message =
         err instanceof Error
           ? err.message
@@ -399,6 +485,23 @@ function RegisterForm() {
 
         {/* Main Form Container */}
         <div className="w-full bg-white sm:rounded-2xl sm:shadow-sm sm:border sm:border-slate-100 p-4 sm:p-8">
+          {/* Back to Login Header */}
+          <div className="w-full flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
+            <button
+              type="button"
+              onClick={() => handleNavigateToLogin()}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-500 hover:text-[#1677FF] transition-colors py-1 cursor-pointer"
+            >
+              <FiArrowLeft className="w-4 h-4" />
+              <span>Back to Login</span>
+            </button>
+            {(form.shop_mobile_number.trim() || activeMobile) && (
+              <span className="text-xs font-semibold text-[#1677FF] bg-blue-50 px-2.5 py-1 rounded-full">
+                {form.shop_mobile_number.trim() || activeMobile}
+              </span>
+            )}
+          </div>
+
           {/* Figma Heading & Subtitle */}
           <div className="mb-5 sm:mb-6">
             <h1 className="text-xl xs:text-2xl sm:text-[28px] font-bold text-slate-900 tracking-tight leading-snug">
@@ -410,7 +513,27 @@ function RegisterForm() {
           </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-5">
-          {/* 1. User Name */}
+          {/* 1. Mobile Number */}
+          <div>
+            <label className="block text-[15px] font-medium text-slate-500 mb-1.5">
+              Mobile Number
+            </label>
+            <input
+              type="tel"
+              name="shop_mobile_number"
+              value={form.shop_mobile_number}
+              onChange={(e) => {
+                const val = e.target.value.replace(/\D/g, "").slice(0, 10);
+                setForm((prev) => ({ ...prev, shop_mobile_number: val }));
+              }}
+              placeholder="10-digit mobile number"
+              maxLength={10}
+              disabled={isLoading}
+              className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:border-[#1677FF] focus:ring-1 focus:ring-[#1677FF] outline-none text-slate-900 bg-white transition text-base"
+            />
+          </div>
+
+          {/* 2. User Name */}
           <div>
             <label className="block text-[15px] font-medium text-slate-500 mb-1.5">
               User Name
@@ -556,6 +679,20 @@ function RegisterForm() {
                 <span>Submit</span>
               )}
             </button>
+          </div>
+
+          {/* Already have an account? Login */}
+          <div className="mt-4 sm:mt-5 text-center">
+            <p className="text-sm text-slate-500">
+              Already have an account?{" "}
+              <button
+                type="button"
+                onClick={() => handleNavigateToLogin()}
+                className="font-bold text-[#1677FF] hover:underline cursor-pointer ml-1"
+              >
+                Login
+              </button>
+            </p>
           </div>
         </form>
       </div>

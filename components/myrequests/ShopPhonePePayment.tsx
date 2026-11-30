@@ -178,9 +178,6 @@ export default function ShopPhonePePayment({ request }: Props) {
           Open checkout URL
         </a>
       )}
-      {merchantOrderId && (
-        <p className="text-[10px] font-mono text-slate-400 truncate">merchantOrderId: {merchantOrderId}</p>
-      )}
       {info && <p className="text-[11px] text-slate-600 dark:text-slate-300">{info}</p>}
     </div>
   );

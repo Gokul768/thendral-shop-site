@@ -18,10 +18,9 @@ export interface OrderInfoPanelProps {
 export function OrderInfoPanel({
   open,
   onClose,
-  orderId,
   serviceName,
   customerName,
-  amount = 150,
+  amount,
   documents,
   onPreviewDocument,
   onShareDocument,
@@ -41,7 +40,7 @@ export function OrderInfoPanel({
         {/* Top Header */}
       <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
         <div className="flex items-center gap-2">
-          <FiInfo className="h-4 w-4 text-[#1677FF]" />
+          <FiInfo className="h-4 w-4 text-[#0E63D8] dark:text-blue-400" />
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">Order Details</h3>
         </div>
         <button
@@ -55,16 +54,17 @@ export function OrderInfoPanel({
       </div>
 
       {/* Order Summary Card */}
-      <div className="rounded-xl border border-blue-200/60 bg-blue-50/40 p-3 dark:border-slate-800 dark:bg-slate-850">
-        <span className="font-mono text-xs font-bold text-[#1677FF]">{orderId ? `#${orderId}` : "—"}</span>
-        <h4 className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
+      <div className="rounded-xl border border-blue-200/60 bg-blue-50/40 p-3 dark:border-slate-800 dark:bg-slate-800">
+        <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
           {serviceName}
         </h4>
         <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Customer: {customerName}</p>
-        <div className="mt-2 flex items-center justify-between border-t border-blue-100 dark:border-slate-800 pt-2 text-[11px]">
-          <span className="text-slate-500 dark:text-slate-400">Amount</span>
-          <span className="font-bold text-slate-900 dark:text-white">₹{amount}</span>
-        </div>
+        {typeof amount === "number" && amount > 0 && (
+          <div className="mt-2 flex items-center justify-between border-t border-blue-100 dark:border-slate-800 pt-2 text-[11px]">
+            <span className="text-slate-500 dark:text-slate-400">Amount</span>
+            <span className="font-bold text-slate-900 dark:text-white">₹{amount}</span>
+          </div>
+        )}
       </div>
 
       {/* Uploaded Documents List */}
@@ -86,7 +86,7 @@ export function OrderInfoPanel({
               return (
                 <div
                   key={doc.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 text-xs transition hover:bg-blue-50/40 hover:border-blue-200 dark:border-slate-800 dark:bg-slate-850"
+                  className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 text-xs transition hover:bg-blue-50/40 hover:border-blue-200 dark:border-slate-800 dark:bg-slate-800"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <FiFileText className="h-4 w-4 text-[#1677FF] shrink-0" />

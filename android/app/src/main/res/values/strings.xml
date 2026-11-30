@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Thendral Booking</string>
-    <string name="title_activity_main">Thendral Booking</string>
-    <string name="package_name">com.thendral.booking</string>
-    <string name="custom_url_scheme">com.thendral.booking</string>
+    <string name="app_name">Thendral Shop</string>
+    <string name="title_activity_main">Thendral Shop</string>
+    <string name="package_name">com.thendralbooking.shop</string>
+    <string name="custom_url_scheme">com.thendralbooking.shop</string>
 </resources>

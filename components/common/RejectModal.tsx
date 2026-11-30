@@ -35,7 +35,6 @@ export default function RejectReasonModal({
   onClose,
   onCancel,
   onConfirm,
-  orderId,
   customerName,
   serviceName,
   mode = "cancellation",
@@ -128,7 +127,7 @@ export default function RejectReasonModal({
                 {serviceName}
               </p>
               <p className="text-[11px] text-slate-500">
-                Customer: {customerName} {orderId ? `· #${orderId.slice(0, 8)}` : ""}
+                Customer: {customerName}
               </p>
             </div>
           )}
@@ -249,12 +248,12 @@ export default function RejectReasonModal({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex gap-3 p-5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 rounded-b-2xl">
+        <div className="flex flex-col-reverse sm:flex-row gap-2.5 sm:gap-3 p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 rounded-b-2xl">
           <button
             type="button"
             onClick={onCancel}
             disabled={loading}
-            className="flex-1 py-2.5 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-semibold text-xs hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="w-full sm:flex-1 py-2.5 min-h-[42px] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-semibold text-xs hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-center"
           >
             Go Back
           </button>
@@ -262,7 +261,7 @@ export default function RejectReasonModal({
             type="button"
             onClick={handleSubmit}
             disabled={loading}
-            className={`flex-1 py-2.5 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors cursor-pointer ${
+            className={`w-full sm:flex-1 py-2.5 min-h-[42px] text-white font-semibold text-xs rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center ${
               isPreAcceptance ? "bg-amber-600 hover:bg-amber-700" : "bg-rose-600 hover:bg-rose-700"
             }`}
           >

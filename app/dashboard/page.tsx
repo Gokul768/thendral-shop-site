@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useShopStore } from "@/store/shopStore";
 import { useAuthStore } from "@/store/authStore";
@@ -25,8 +25,11 @@ import {
   onlineActiveOrderCount,
   onlineClaimLimit,
   getPlatformConfig,
+  getShopWallet,
+  getShopTransactions,
   DashboardStatsData,
 } from "@/lib/api";
+import { ShopWalletOverview } from "@/types/wallet";
 import toast from "react-hot-toast";
 import { FiMapPin, FiCheck, FiChevronDown, FiCopy } from "react-icons/fi";
 import { Notifications } from "@/components/dashboard/Notification";
@@ -36,6 +39,7 @@ import RejectReasonModal from "@/components/common/RejectModal";
 import PendingDirectVisitsModal from "@/components/dashboard/PendingDirectVisitsModal";
 import MessagesPreviewCard, { LatestMessageInfo } from "@/components/dashboard/MessagesPreviewCard";
 import WalletOverviewCard from "@/components/dashboard/WalletOverviewCard";
+import ZeroBalanceModal from "@/components/dashboard/ZeroBalanceModal";
 import { ServiceRequest } from "@/types/myrequest";
 
 export default function DashboardPage() {
@@ -51,7 +55,6 @@ export default function DashboardPage() {
     stopPolling,
     newRequestIds,
     accept,
-    addRequest,
     claimOnline,
     reject,
     loading: requestsLoading,
@@ -62,9 +65,20 @@ export default function DashboardPage() {
 
   // Broadcast Requests Selection & Decline modal state
   const [selectedBroadcastId, setSelectedBroadcastId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const urlId = params.get("id");
+      if (urlId) {
+        setSelectedBroadcastId(urlId);
+      }
+    }
+  }, []);
   const [declineTargetRequest, setDeclineTargetRequest] = useState<ServiceRequest | null>(null);
   const [isDeclineModalOpen, setIsDeclineModalOpen] = useState(false);
   const [isDirectVisitModalOpen, setIsDirectVisitModalOpen] = useState(false);
+  const claimInFlightRef = useRef<Set<string>>(new Set());
 
   // 1. Dashboard Statistics State (GET /v2/service-request/shop/dashboard/:id)
   const [dashboardStats, setDashboardStats] = useState<DashboardStatsData | null>(null);
@@ -90,6 +104,30 @@ export default function DashboardPage() {
     }
   }, []);
 
+  const [todayEarnings, setTodayEarnings] = useState<number | null>(null);
+
+  const loadTodayEarnings = useCallback(async (shopId: string) => {
+    try {
+      const today = new Date();
+      const startOfDay = new Date(today.getFullYear(), today.getMonth(), today.getDate()).toISOString();
+      const res = await getShopTransactions(shopId, {
+        startDate: startOfDay,
+        limit: 100,
+      });
+      if (res?.success && res.data?.transactions) {
+        let sum = 0;
+        for (const tx of res.data.transactions) {
+          if (tx.transaction_type === "credit" && typeof tx.transaction_amount === "number") {
+            sum += tx.transaction_amount;
+          }
+        }
+        setTodayEarnings(sum);
+      }
+    } catch (err: unknown) {
+      console.warn("Could not load today's earnings:", err);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     getPlatformConfig()
@@ -111,7 +149,59 @@ export default function DashboardPage() {
   const [availablePoolLoading, setAvailablePoolLoading] = useState<boolean>(false);
   const [availablePoolError, setAvailablePoolError] = useState<string | null>(null);
   const [canClaimPool, setCanClaimPool] = useState<boolean | null>(null);
+  const [poolLowWallet, setPoolLowWallet] = useState<{
+    currentBalance: number | null;
+    minBalance: number | null;
+  } | null>(null);
+  const [walletOverview, setWalletOverview] = useState<ShopWalletOverview | null>(null);
   const [poolOrderCount, setPoolOrderCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getShopWallet()
+      .then((res) => {
+        if (!cancelled) setWalletOverview(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setWalletOverview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shop?.id]);
+
+  const [showZeroBalanceModal, setShowZeroBalanceModal] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (shopLoading) return;
+    const balance =
+      walletOverview?.wallet_amount ??
+      (shop?.wallet_amount !== undefined && shop?.wallet_amount !== null && !isNaN(Number(shop.wallet_amount))
+        ? Number(shop.wallet_amount)
+        : null);
+
+    if (balance !== null && Number(balance) === 0) {
+      const storageKey = shop?.id ? `tb_zero_balance_popup_shown_${shop.id}` : "tb_zero_balance_popup_shown";
+      try {
+        const hasShown = sessionStorage.getItem(storageKey);
+        if (!hasShown) {
+          setShowZeroBalanceModal(true);
+        }
+      } catch {
+        // Fallback if sessionStorage is not accessible
+      }
+    }
+  }, [shopLoading, walletOverview?.wallet_amount, shop?.wallet_amount, shop?.id]);
+
+  const handleDismissZeroBalanceModal = useCallback(() => {
+    const storageKey = shop?.id ? `tb_zero_balance_popup_shown_${shop.id}` : "tb_zero_balance_popup_shown";
+    try {
+      sessionStorage.setItem(storageKey, "true");
+    } catch {
+      // ignore
+    }
+    setShowZeroBalanceModal(false);
+  }, [shop?.id]);
   const [poolActiveOrdersCount, setPoolActiveOrdersCount] = useState<number | null>(null);
   const [poolCapacityLimit, setPoolCapacityLimit] = useState<number | null>(null);
 
@@ -122,11 +212,21 @@ export default function DashboardPage() {
       const pool = await getAvailablePool();
       const localRequests = useServiceRequestStore.getState().requests;
       const localActive = onlineActiveOrderCount(localRequests);
+      setPoolLowWallet(
+        pool.reason === "LOW_WALLET_BALANCE"
+          ? {
+            currentBalance: pool.current_balance,
+            minBalance: pool.min_wallet_balance,
+          }
+          : null,
+      );
       setCanClaimPool(
-        isAvailablePoolClaimEligible(
-          pool,
-          localRequests.length > 0 ? localActive : null,
-        ),
+        pool.reason === "LOW_WALLET_BALANCE"
+          ? false
+          : isAvailablePoolClaimEligible(
+            pool,
+            localRequests.length > 0 ? localActive : null,
+          ),
       );
       setPoolOrderCount(pool.pool.length);
       setPoolActiveOrdersCount(localRequests.length > 0 ? localActive : pool.active_orders_count);
@@ -145,6 +245,7 @@ export default function DashboardPage() {
       const msg = err instanceof Error ? err.message : "Failed to load broadcast pool";
       console.warn("Available pool fetch:", msg);
       setCanClaimPool(null);
+      setPoolLowWallet(null);
       setPoolOrderCount(null);
       setPoolActiveOrdersCount(null);
       setPoolCapacityLimit(null);
@@ -175,8 +276,11 @@ export default function DashboardPage() {
 
   const onlineActiveCount = useMemo(() => onlineActiveOrderCount(requests), [requests]);
   const claimLimit = onlineClaimLimit(poolCapacityLimit);
-  const canClaimNext =
-    requests.length > 0 ? onlineActiveCount < claimLimit : canClaimPool;
+  const canClaimNext = poolLowWallet
+    ? false
+    : requests.length > 0
+      ? onlineActiveCount < claimLimit
+      : canClaimPool;
 
   const directVisitStatusKey = useMemo(
     () =>
@@ -206,8 +310,8 @@ export default function DashboardPage() {
     requests.forEach((r) => {
       if (r.deliveryMode === "direct_visit") return;
       const unclaimedOnlineBroadcast =
-        r.deliveryMode === "online_upload" &&
-        (r.status === "upcoming" || r.status === "pending") &&
+        (r.deliveryMode === "online_upload" || r.deliveryMode === "doorstep_delivery") &&
+        r.status === "upcoming" &&
         Boolean(r.queueId) &&
         !r.trackingRecordId;
       if (unclaimedOnlineBroadcast) {
@@ -235,6 +339,7 @@ export default function DashboardPage() {
 
     loadDashboardStats(shop.id);
     loadAvailablePool();
+    loadTodayEarnings(shop.id);
 
     if (requests.length === 0) {
       fetchRequests(shop.id, true);
@@ -244,6 +349,10 @@ export default function DashboardPage() {
     startPolling(shop.id);
     const poolTimer = window.setInterval(() => {
       void loadAvailablePool();
+      if (shop?.id) {
+        void loadDashboardStats(shop.id);
+        void loadTodayEarnings(shop.id);
+      }
     }, 15000);
 
     return () => {
@@ -259,6 +368,7 @@ export default function DashboardPage() {
     stopPolling,
     loadDashboardStats,
     loadAvailablePool,
+    loadTodayEarnings,
   ]);
 
   // 3. Customer & Admin Messages Notification Preview fetch
@@ -296,9 +406,9 @@ export default function DashboardPage() {
             preview: String(first.last_message_preview || "New inquiry message"),
             time: first.last_message_at
               ? new Date(String(first.last_message_at)).toLocaleTimeString("en-IN", {
-                  hour: "numeric",
-                  minute: "2-digit",
-                })
+                hour: "numeric",
+                minute: "2-digit",
+              })
               : undefined,
             unread: Number(first.shop_unread_count ?? 0) > 0,
           });
@@ -373,21 +483,36 @@ export default function DashboardPage() {
     );
   }, [selectedBroadcastId, displayBroadcastRequests, requests]);
 
-  const isBelowMinimumWallet = (): boolean => {
-    const currentEligibilityBalance =
-      shop?.wallet_amount !== undefined && shop?.wallet_amount !== null && !isNaN(Number(shop.wallet_amount))
+  const isWalletLow = useMemo(() => {
+    if (poolLowWallet) return true;
+    const balance =
+      walletOverview?.wallet_amount ??
+      (shop?.wallet_amount !== undefined && shop?.wallet_amount !== null && !isNaN(Number(shop.wallet_amount))
         ? Number(shop.wallet_amount)
-        : null;
+        : null);
+    const minBalance = walletOverview?.min_wallet_balance ?? minShopWalletBalance;
+    if (balance !== null && minBalance !== null && balance < minBalance) {
+      return true;
+    }
+    return false;
+  }, [poolLowWallet, walletOverview, shop?.wallet_amount, minShopWalletBalance]);
+
+  const checkAndWarnLowWallet = (): boolean => {
+    const currentEligibilityBalance =
+      walletOverview?.wallet_amount ??
+      (shop?.wallet_amount !== undefined && shop?.wallet_amount !== null && !isNaN(Number(shop.wallet_amount))
+        ? Number(shop.wallet_amount)
+        : null);
+    const minBalance = walletOverview?.min_wallet_balance ?? minShopWalletBalance;
     if (
-      minShopWalletBalance !== null &&
+      minBalance !== null &&
       currentEligibilityBalance !== null &&
-      currentEligibilityBalance < minShopWalletBalance
+      currentEligibilityBalance < minBalance
     ) {
       toast.error(
-        `Low operating balance (₹${currentEligibilityBalance.toFixed(2)}). Maintain at least ₹${minShopWalletBalance.toFixed(2)} to accept new customer service requests.`,
+        `Low operating balance (₹${currentEligibilityBalance.toFixed(2)}). Maintain at least ₹${minBalance.toFixed(2)} to accept new customer service requests.`,
         { duration: 4500 }
       );
-      router.push("/dashboard/wallet?action=topup");
       return true;
     }
     return false;
@@ -395,89 +520,91 @@ export default function DashboardPage() {
 
   // Order Claim Handler (POST /v2/service-request/{requestId}/shop-claim ONLY)
   const handleAcceptBroadcast = async (requestId: string) => {
-    const activeShopId = shop?.id;
-    if (!activeShopId) {
-      toast.error("Shop information not available");
-      return;
-    }
-
-    if (isBelowMinimumWallet()) return;
-
-    const target = displayBroadcastRequests.find((r) => r.id === requestId) || requests.find((r) => r.id === requestId);
-    if (target?.deliveryMode === "direct_visit") {
-      return handleAcceptDirectVisit(requestId);
-    }
-
-    if (target?.deliveryMode !== "online_upload") {
-      const queueId = queueActionId(target);
-      if (!queueId) {
-        toast.error(QUEUE_ID_REQUIRED_MESSAGE);
+    if (claimInFlightRef.current.has(requestId)) return;
+    claimInFlightRef.current.add(requestId);
+    try {
+      const activeShopId = shop?.id;
+      if (!activeShopId) {
+        toast.error("Shop information not available");
         return;
       }
+
+      if (checkAndWarnLowWallet()) return;
+
+      const target = displayBroadcastRequests.find((r) => r.id === requestId) || requests.find((r) => r.id === requestId);
+      if (target?.deliveryMode === "direct_visit") {
+        return await handleAcceptDirectVisit(requestId);
+      }
+
+      if (target?.deliveryMode !== "online_upload") {
+        const queueId = queueActionId(target);
+        if (!queueId) {
+          toast.error(QUEUE_ID_REQUIRED_MESSAGE);
+          return;
+        }
+        try {
+          await accept(queueId, activeShopId);
+          toast.success("Request accepted by shop.");
+          setTimeout(() => {
+            if (shop?.id) {
+              fetchRequests(shop.id, false);
+              loadDashboardStats(shop.id);
+            }
+          }, 1200);
+        } catch (err: unknown) {
+          toast.error(err instanceof Error ? err.message : "Failed to accept request");
+        }
+        return;
+      }
+
+      const liveRequests = useServiceRequestStore.getState().requests;
+      const activeCount = onlineActiveOrderCount(liveRequests);
+      const claimLimit = onlineClaimLimit(poolCapacityLimit);
+      const canClaimNext =
+        liveRequests.length > 0 ? activeCount < claimLimit : canClaimPool !== false;
+      if (!canClaimNext) {
+        toast.error(
+          `This shop cannot claim another online upload order (${activeCount}/${claimLimit} active).`
+        );
+        return;
+      }
+
+      const claimId = claimRequestId(target);
+      if (!claimId) {
+        toast.error(ONLINE_CLAIM_QUEUE_ID_REQUIRED_MESSAGE);
+        return;
+      }
+
       try {
-        await accept(queueId, activeShopId);
-        toast.success("Request accepted by shop.");
+        const claimed = await claimOnline(claimId);
+        toast.success("Order claimed. Live chat is open.");
+
+        setAvailablePoolRequests((prev) => prev.filter((r) => r.id !== requestId && r.queueId !== requestId));
+
+        const openId = claimed.queueId || claimed.id || claimId;
+        router.push(`/dashboard/requests?tab=online&status=upcoming&id=${encodeURIComponent(openId)}`);
+
         setTimeout(() => {
           if (shop?.id) {
             fetchRequests(shop.id, false);
             loadDashboardStats(shop.id);
+            loadAvailablePool();
           }
         }, 1200);
-      } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : "Failed to accept request");
-      }
-      return;
-    }
+      } catch (claimErr: unknown) {
+        const status = (claimErr as { status?: number; response?: { status?: number } })?.status ?? (claimErr as { response?: { status?: number } })?.response?.status;
+        const msg = claimErr instanceof Error ? claimErr.message : "Failed to claim order";
 
-    const liveRequests = useServiceRequestStore.getState().requests;
-    const activeCount = onlineActiveOrderCount(liveRequests);
-    const claimLimit = onlineClaimLimit(poolCapacityLimit);
-    const canClaimNext =
-      liveRequests.length > 0 ? activeCount < claimLimit : canClaimPool !== false;
-    if (!canClaimNext) {
-      toast.error(
-        `This shop cannot claim another online upload order (${activeCount}/${claimLimit} active).`
-      );
-      return;
-    }
-
-    const claimId = claimRequestId(target);
-    if (!claimId) {
-      toast.error(ONLINE_CLAIM_QUEUE_ID_REQUIRED_MESSAGE);
-      return;
-    }
-
-    if (target && !findRequestByAnyId(requests, claimId) && !findRequestByAnyId(requests, target.id)) {
-      addRequest(target);
-    }
-
-    try {
-      const claimed = await claimOnline(claimId);
-      toast.success("Order claimed. Live chat is open.");
-
-      setAvailablePoolRequests((prev) => prev.filter((r) => r.id !== requestId && r.queueId !== requestId));
-
-      const openId = claimed.queueId || claimed.id || claimId;
-      router.push(`/dashboard/requests?tab=online&status=taken&id=${encodeURIComponent(openId)}`);
-
-      setTimeout(() => {
-        if (shop?.id) {
-          fetchRequests(shop.id, false);
-          loadDashboardStats(shop.id);
-          loadAvailablePool();
+        if (status === 409 || msg.includes("already been claimed")) {
+          toast.error("This order has already been claimed by another center.");
+          setAvailablePoolRequests((prev) => prev.filter((r) => r.id !== requestId && r.queueId !== requestId));
+          return;
         }
-      }, 1200);
-    } catch (claimErr: unknown) {
-      const status = (claimErr as { status?: number; response?: { status?: number } })?.status ?? (claimErr as { response?: { status?: number } })?.response?.status;
-      const msg = claimErr instanceof Error ? claimErr.message : "Failed to claim order";
 
-      if (status === 409 || msg.includes("already been claimed")) {
-        toast.error("This order has already been claimed by another center.");
-        setAvailablePoolRequests((prev) => prev.filter((r) => r.id !== requestId && r.queueId !== requestId));
-        return;
+        toast.error(msg || "Failed to claim order. Please try again.");
       }
-
-      toast.error(msg || "Failed to claim order. Please try again.");
+    } finally {
+      claimInFlightRef.current.delete(requestId);
     }
   };
 
@@ -488,7 +615,7 @@ export default function DashboardPage() {
       toast.error("Shop information not available");
       return;
     }
-    if (isBelowMinimumWallet()) return;
+    if (checkAndWarnLowWallet()) return;
 
     try {
       const target =
@@ -578,15 +705,22 @@ export default function DashboardPage() {
     const isOnlineUploadDetails = selectedBroadcastRequest.deliveryMode === "online_upload";
     return (
       <div
-        className={`max-w-7xl mx-auto py-2 min-w-0 w-full ${
-          isOnlineUploadDetails
-            ? "max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:overflow-x-hidden max-md:overscroll-contain md:h-full md:overflow-y-auto"
-            : "h-full overflow-y-auto"
-        }`}
+        className={`max-w-7xl mx-auto py-2 min-w-0 w-full ${isOnlineUploadDetails
+          ? "max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:overflow-x-hidden max-md:overscroll-contain md:h-full md:overflow-y-auto"
+          : "h-full overflow-y-auto"
+          }`}
       >
         <RequestWorkspace
           request={selectedBroadcastRequest}
-          onBack={() => setSelectedBroadcastId(null)}
+          onBack={() => {
+            setSelectedBroadcastId(null);
+            if (typeof window !== "undefined" && window.location.search.includes("id=")) {
+              const params = new URLSearchParams(window.location.search);
+              params.delete("id");
+              const qs = params.toString();
+              router.replace(qs ? `/dashboard?${qs}` : "/dashboard");
+            }
+          }}
           onOtpVerified={(detailId) => {
             if (shop?.id) {
               fetchRequests(shop.id, false);
@@ -603,11 +737,11 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="max-w-7xl w-full mx-auto max-md:h-full max-md:flex max-md:flex-col max-md:min-h-0 max-md:overflow-hidden space-y-2.5 sm:space-y-4 md:block md:space-y-6">
+    <div className="max-w-7xl w-full mx-auto space-y-3 sm:space-y-4 md:space-y-6">
       {/* ─────────────────────────────────────────────────────────────
           TOP SECTION: Clean Location Strip & Merchant Details
       ───────────────────────────────────────────────────────────── */}
-      <div className="shrink-0">
+      <div>
         <div className="rounded-2xl bg-white lg:bg-[#EFF6FF]/70 dark:bg-slate-900 p-3 sm:p-3.5 lg:p-3.5 shadow-2xs border border-slate-200/80 lg:border-blue-100/90 dark:border-slate-800 flex items-center justify-between gap-3">
           {/* Left: Location Pin & Address */}
           <div className="flex items-center gap-2.5 lg:gap-3.5 min-w-0 flex-1">
@@ -619,9 +753,14 @@ export default function DashboardPage() {
                 <span>{locationArea}</span>
                 <FiChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </div>
-              <p className="text-[11px] sm:text-xs text-slate-400 dark:text-slate-500 truncate mt-0.5">
-                {shop?.address || "Address unavailable"}
-              </p>
+              <div className="flex items-center gap-2 mt-0.5 min-w-0">
+                <p className="text-[11px] sm:text-xs text-slate-400 dark:text-slate-500 truncate flex-1 min-w-0">
+                  {shop?.address || "Address unavailable"}
+                </p>
+                <span className="lg:hidden text-[9px] font-mono font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded shrink-0">
+                  {shop?.shop_id || (user?.user_id ? `USR-${user.user_id}` : "Merchant")}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -651,20 +790,48 @@ export default function DashboardPage() {
 
         {/* Wallet Overview (Available Balance Shortcut) */}
         <WalletOverviewCard
-          availableBalance={shop?.wallet_amount}
-          minRequiredBalance={minShopWalletBalance}
-          loading={shopLoading}
+          availableBalance={walletOverview?.wallet_amount ?? shop?.wallet_amount}
+          minRequiredBalance={walletOverview?.min_wallet_balance ?? minShopWalletBalance}
+          withdrawableAmount={walletOverview?.withdrawable_amount}
+          loading={shopLoading && !walletOverview}
         />
       </div>
 
       {/* ─────────────────────────────────────────────────────────────
           MAIN CONTENT: FOUR ORDER SECTIONS DASHBOARD
       ───────────────────────────────────────────────────────────── */}
+      {poolLowWallet ? (
+        <div className="shrink-0 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 sm:p-4 text-amber-950 shadow-xs dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm font-semibold leading-relaxed">
+              Wallet balance is low (
+              {poolLowWallet.currentBalance !== null
+                ? `₹${poolLowWallet.currentBalance.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : "—"}
+              ). You need at least{" "}
+              {poolLowWallet.minBalance !== null
+                ? `₹${poolLowWallet.minBalance.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : "—"}{" "}
+              to accept new orders.
+            </p>
+            <button
+              type="button"
+              onClick={() => router.push("/dashboard/wallet?action=topup")}
+              className="w-full sm:w-auto inline-flex items-center justify-center rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-amber-700 active:scale-95 transition-all shrink-0 min-h-[40px]"
+            >
+              Top Up Wallet
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <BroadcastRequestsDashboard
         requests={displayBroadcastRequests}
         broadcastRequests={displayBroadcastRequests}
         acceptedRequests={requests}
         dashboardStats={dashboardStats}
+        statsLoading={statsLoading}
+        todayEarnings={todayEarnings}
         shopName={shop?.name || user?.name || "Merchant"}
         isOnline={isOnline}
         canClaim={canClaimNext}
@@ -683,6 +850,7 @@ export default function DashboardPage() {
             fetchRequests(shop.id, false);
             loadDashboardStats(shop.id);
             loadAvailablePool();
+            loadTodayEarnings(shop.id);
           }
         }}
         loading={requestsLoading || availablePoolLoading || statsLoading}
@@ -728,6 +896,14 @@ export default function DashboardPage() {
           onConfirm={handleConfirmDecline}
         />
       )}
+      {/* ─────────────────────────────────────────────────────────────
+          MODAL: ZERO OPERATING WALLET BALANCE INFORMATIVE NOTICE
+      ───────────────────────────────────────────────────────────── */}
+      <ZeroBalanceModal
+        open={showZeroBalanceModal}
+        onDismiss={handleDismissZeroBalanceModal}
+        minRequiredBalance={walletOverview?.min_wallet_balance ?? minShopWalletBalance}
+      />
     </div>
   );
 }

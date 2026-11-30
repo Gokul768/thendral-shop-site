@@ -12,10 +12,19 @@ import {
   ShopTransactionItem,
   ShopTransactionsApiResponse,
   PlatformConfig,
+  ShopWalletOverview,
+  ShopPayoutRequest,
+  ShopPayoutResult,
+  ShopWalletTopupInitiated,
+  ShopWalletTopupStatus,
 } from "@/types/wallet";
 import {
   ShopConversationItem,
   ShopMessageItem,
+  SupportTicketItem,
+  SupportTicketMessage,
+  CreateSupportTicketDto,
+  ReplySupportTicketDto,
   CustomerChatMessage,
   CustomerChatThread,
   SendCustomerChatMessageDto,
@@ -145,6 +154,11 @@ const resolveQueue = (token: string | null) => {
 
 api.interceptors.request.use((config) => {
   config.baseURL = getApiBaseUrl();
+
+  // If endpoint targets v1 support tickets (/v1/support-ticket/*), strip the /v2 suffix from baseURL
+  if (config.url?.startsWith("/v1/support-ticket") && config.baseURL?.endsWith("/v2")) {
+    config.baseURL = config.baseURL.slice(0, -3);
+  }
 
   const isAuthFree = AUTH_FREE_ROUTES.some(route =>
     config.url?.includes(route)
@@ -674,6 +688,9 @@ export interface AvailablePoolResult {
   can_claim: boolean | null;
   active_orders_count: number | null;
   capacity_limit: number | null;
+  reason: string | null;
+  min_wallet_balance: number | null;
+  current_balance: number | null;
 }
 
 function asFiniteNumber(value: unknown): number | null {
@@ -759,6 +776,9 @@ export const getAvailablePool = async (): Promise<AvailablePoolResult> => {
       can_claim: typeof envelope?.can_claim === "boolean" ? envelope.can_claim : null,
       active_orders_count: asFiniteNumber(envelope?.active_orders_count),
       capacity_limit: asFiniteNumber(envelope?.capacity_limit),
+      reason: typeof envelope?.reason === "string" ? envelope.reason : null,
+      min_wallet_balance: asFiniteNumber(envelope?.min_wallet_balance),
+      current_balance: asFiniteNumber(envelope?.current_balance),
     };
   } catch (err: unknown) {
     const status = (err as { response?: { status?: number } })?.response?.status;
@@ -1616,46 +1636,254 @@ function shopMessageGetConfig() {
   };
 }
 
-export async function fetchShopInbox(): Promise<{ success: boolean; data: ShopConversationItem[]; message?: string }> {
-  const { data } = await api.get(ENDPOINTS.SHOP_MESSAGE.CONVERSATIONS, shopMessageGetConfig());
+function extractTicketList(data: unknown): SupportTicketItem[] {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === "object") {
+    const rec = data as Record<string, unknown>;
+    if (Array.isArray(rec.items)) return rec.items as SupportTicketItem[];
+    if (Array.isArray(rec.tickets)) return rec.tickets as SupportTicketItem[];
+    if (Array.isArray(rec.rows)) return rec.rows as SupportTicketItem[];
+    if (Array.isArray(rec.data)) return rec.data as SupportTicketItem[];
+  }
+  return [];
+}
+
+function extractTicketMessages(ticket: SupportTicketItem | null): SupportTicketMessage[] {
+  if (!ticket) return [];
+  const rawList = Array.isArray(ticket.messages)
+    ? ticket.messages
+    : Array.isArray(ticket.replies)
+    ? ticket.replies
+    : [];
+
+  const mapped: SupportTicketMessage[] = [];
+
+  // If initial ticket description is present and not duplicated in rawList, add it as first message
+  const hasFirstMessage = rawList.some(
+    (m: SupportTicketMessage) => (m.message || "") === (ticket.description || "")
+  );
+  if (!hasFirstMessage && ticket.description) {
+    mapped.push({
+      id: `${ticket.id || "ticket"}-init`,
+      ticket_id: ticket.id || "",
+      sender_role: ticket.user_role === "customer" ? "customer" : "shop",
+      message: ticket.description,
+      attachment_url: ticket.attachment_url || null,
+      attachment_name: ticket.attachment_name || null,
+      created_at: ticket.created_at || new Date().toISOString(),
+      read_at: null,
+    });
+  }
+
+  for (const item of rawList) {
+    mapped.push({
+      id: item.id || `msg-${Math.random().toString(36).slice(2, 9)}`,
+      ticket_id: item.ticket_id || ticket.id || "",
+      sender_id: item.sender_id,
+      sender_role: item.sender_role || "shop",
+      message: item.message || "",
+      attachment_url: item.attachment_url || null,
+      attachment_name: item.attachment_name || null,
+      created_at: item.created_at || ticket.created_at || new Date().toISOString(),
+      read_at: item.read_at || null,
+    });
+  }
+
+  return mapped;
+}
+
+// ── Live Support Ticket Operations (Swagger: /v1/support-ticket/*) ──
+
+export async function createSupportTicket(
+  payload: CreateSupportTicketDto
+): Promise<{ success: boolean; data?: unknown; message?: string }> {
+  const body: Record<string, unknown> = {
+    subject: payload.subject.trim(),
+    description: payload.description.trim(),
+    priority: payload.priority || "medium",
+  };
+  if (payload.scheme_id) body.scheme_id = payload.scheme_id;
+  if (payload.service_category_id) body.service_category_id = payload.service_category_id;
+  if (payload.service_id) body.service_id = payload.service_id;
+  // Guard: Only send attachment_url if it is a valid remote URL (never pass local blob URLs)
+  if (payload.attachment_url && !payload.attachment_url.startsWith("blob:")) {
+    body.attachment_url = payload.attachment_url;
+  }
+  if (payload.attachment_name) body.attachment_name = payload.attachment_name;
+
+  const { data } = await api.post(ENDPOINTS.SUPPORT_TICKET.CREATE, body);
   return data;
 }
 
-export async function fetchShopInboxUnread(): Promise<{ success: boolean; data: { unread_count: number }; message?: string }> {
-  const { data } = await api.get(ENDPOINTS.SHOP_MESSAGE.UNREAD, shopMessageGetConfig());
+export async function fetchMySupportTickets(params?: {
+  status?: string;
+  user_role?: string;
+  search?: string;
+  page?: number | string;
+  limit?: number | string;
+}): Promise<{ success: boolean; data: SupportTicketItem[]; message?: string }> {
+  const config = {
+    ...shopMessageGetConfig(),
+    params: {
+      ...shopMessageGetConfig().params,
+      user_role: params?.user_role || "shop",
+      limit: params?.limit || 50,
+      ...(params?.status ? { status: params.status } : {}),
+      ...(params?.search ? { search: params.search } : {}),
+      ...(params?.page ? { page: params.page } : {}),
+    },
+  };
+
+  const { data } = await api.get(ENDPOINTS.SUPPORT_TICKET.MY, config);
+  const items = extractTicketList(data?.data ?? data);
+  return {
+    success: data?.success ?? true,
+    data: items,
+    message: data?.message,
+  };
+}
+
+export async function fetchSupportTicketDetail(
+  id: string
+): Promise<{ success: boolean; data: SupportTicketItem | null; message?: string }> {
+  const { data } = await api.get(ENDPOINTS.SUPPORT_TICKET.DETAIL(id), shopMessageGetConfig());
+  const ticket = (data?.data ?? data) as SupportTicketItem | null;
+  return {
+    success: data?.success ?? true,
+    data: ticket,
+    message: data?.message,
+  };
+}
+
+export async function replySupportTicket(
+  id: string,
+  payload: ReplySupportTicketDto
+): Promise<{ success: boolean; data?: unknown; message?: string }> {
+  const body: Record<string, unknown> = {
+    message: payload.message.trim(),
+  };
+  // Guard: Only send attachment_url if it is a valid remote URL (never pass local blob URLs)
+  if (payload.attachment_url && !payload.attachment_url.startsWith("blob:")) {
+    body.attachment_url = payload.attachment_url;
+  }
+  if (payload.attachment_name) body.attachment_name = payload.attachment_name;
+
+  const { data } = await api.post(ENDPOINTS.SUPPORT_TICKET.REPLY(id), body);
   return data;
+}
+
+// ── Backward-compatible Shop Inbox Adapters ──
+
+export async function fetchShopInbox(): Promise<{ success: boolean; data: ShopConversationItem[]; message?: string }> {
+  const res = await fetchMySupportTickets({ user_role: "shop" });
+  const mapped: ShopConversationItem[] = res.data.map((t) => {
+    const rawReplies = Array.isArray(t.replies) ? t.replies : Array.isArray(t.messages) ? t.messages : [];
+    const lastReply = rawReplies[rawReplies.length - 1];
+    const explicitUnread = typeof t.unread_count === "number" ? t.unread_count : 0;
+    return {
+      id: t.id,
+      shop_id: t.shop_id || t.user_id || "",
+      ticket_number: t.ticket_number,
+      subject: t.subject,
+      status: t.status,
+      description: t.description,
+      last_message_at: lastReply?.created_at || t.updated_at || t.created_at,
+      last_message_preview: lastReply?.message || t.description || "Support ticket",
+      last_sender_role: lastReply ? (lastReply.sender_role === "admin" ? "admin" : "shop") : "shop",
+      shop_unread_count: explicitUnread,
+      unread_count: explicitUnread,
+      created_at: t.created_at,
+      updated_at: t.updated_at || t.created_at,
+    };
+  });
+  return { success: res.success, data: mapped, message: res.message };
+}
+
+export async function fetchShopInboxUnread(): Promise<{ success: boolean; data: { unread_count: number }; message?: string }> {
+  try {
+    const res = await fetchMySupportTickets({ user_role: "shop" });
+    let unreadCount = 0;
+    if (Array.isArray(res.data)) {
+      for (const t of res.data) {
+        // Only count if an explicit unread indicator is provided by the backend.
+        // We do not invent unread counts or infer read status from ticket status.
+        if (typeof t.unread_count === "number" && t.unread_count > 0) {
+          unreadCount += t.unread_count;
+        }
+      }
+    }
+    return { success: true, data: { unread_count: unreadCount } };
+  } catch {
+    return { success: true, data: { unread_count: 0 } };
+  }
 }
 
 export async function fetchShopInboxMessages(
   conversationId: string,
-  params?: { limit?: number; offset?: number }
+  _params?: { limit?: number; offset?: number }
 ): Promise<{ success: boolean; data: ShopMessageItem[]; message?: string }> {
-  const { data } = await api.get(ENDPOINTS.SHOP_MESSAGE.MESSAGES(conversationId), {
-    ...shopMessageGetConfig(),
-    params: { ...shopMessageGetConfig().params, ...params },
-  });
-  return data;
+  const res = await fetchSupportTicketDetail(conversationId);
+  const messages = extractTicketMessages(res.data);
+  const mapped: ShopMessageItem[] = messages.map((m) => ({
+    id: m.id,
+    conversation_id: conversationId,
+    ticket_id: conversationId,
+    sender_role: (m.sender_role === "admin" ? "admin" : "shop") as "admin" | "shop",
+    sender_user_id: m.sender_id,
+    body: m.message,
+    message: m.message,
+    attachment_url: m.attachment_url,
+    attachment_name: m.attachment_name,
+    created_at: m.created_at,
+    read_at: m.read_at,
+  }));
+  return { success: res.success, data: mapped, message: res.message };
 }
 
 export async function sendShopInboxReply(
   conversationId: string,
-  payload: string | { body: string; category?: string; request_id?: string }
+  payload: string | { body?: string; message?: string; attachment_url?: string; attachment_name?: string; category?: string; request_id?: string }
 ): Promise<{ success: boolean; data?: unknown; message?: string }> {
-  const body = typeof payload === "string" ? { body: payload } : payload;
-  const { data } = await api.post(ENDPOINTS.SHOP_MESSAGE.SEND(conversationId), body);
-  return data;
+  const text = typeof payload === "string" ? payload : (payload.message || payload.body || "");
+  const attachment_url = typeof payload === "object" ? payload.attachment_url : undefined;
+  const attachment_name = typeof payload === "object" ? payload.attachment_name : undefined;
+
+  return replySupportTicket(conversationId, {
+    message: text,
+    attachment_url,
+    attachment_name,
+  });
 }
 
 export async function startShopConversation(
-  payload: { shop_id: string; body: string; category?: string; request_id?: string }
+  payload: {
+    shop_id?: string;
+    body?: string;
+    category?: string;
+    request_id?: string;
+    subject?: string;
+    description?: string;
+    priority?: "low" | "medium" | "high" | "urgent";
+    attachment_url?: string;
+    attachment_name?: string;
+  }
 ): Promise<{ success: boolean; data?: unknown; message?: string }> {
-  const { data } = await api.post(ENDPOINTS.SHOP_MESSAGE.START_CONVERSATION, payload);
-  return data;
+  const subject = payload.subject?.trim() || (payload.category ? `${payload.category} Support` : "Support Request");
+  const description = payload.description?.trim() || payload.body?.trim() || "Support inquiry";
+
+  return createSupportTicket({
+    subject,
+    description,
+    priority: payload.priority || "medium",
+    attachment_url: payload.attachment_url,
+    attachment_name: payload.attachment_name,
+  });
 }
 
 export async function markShopInboxRead(conversationId: string): Promise<{ success: boolean; message?: string }> {
-  const { data } = await api.post(ENDPOINTS.SHOP_MESSAGE.READ(conversationId), {});
-  return data;
+  // Backend limitation: The live OpenAPI specification provides no read/seen endpoint for support tickets.
+  // This client-side stub resolves gracefully to prevent unhandled promise rejections in the UI.
+  return { success: true, message: "Read status update unsupported by backend contract" };
 }
 
 export interface ChatApiEnvelope {
@@ -1860,6 +2088,17 @@ export async function getServiceRequestChatMessages(
     }
     return envelope;
   } catch (err: unknown) {
+    if (axios.isAxiosError(err) && err.response?.status === 404) {
+      return {
+        success: true,
+        message: "No messages yet",
+        data: {
+          request_id: trimmed,
+          messages: [],
+          can_send: true,
+        },
+      };
+    }
     if (err instanceof Error && !axios.isAxiosError(err)) throw err;
     throwChatHttpError(err, "Failed to load chat messages");
   }
@@ -1890,8 +2129,22 @@ export async function sendServiceRequestChatMessage(
       }
       formData.append("attachment", attachment);
 
-      // Do NOT set Content-Type header manually; let Axios/browser set multipart/form-data boundary
-      response = await api.post(ENDPOINTS.SERVICE_REQUEST.CHAT_SEND, formData);
+      // Same multipart handling as acknowledgment upload. Axios 1.13 otherwise
+      // rewrites a cleared JSON content type to urlencoded and drops the file part.
+      response = await api.post(ENDPOINTS.SERVICE_REQUEST.CHAT_SEND, formData, {
+        timeout: 60000,
+        headers: { "Content-Type": false },
+        transformRequest: [
+          (payload, headers) => {
+            if (headers && typeof headers.setContentType === "function") {
+              headers.setContentType(false);
+            } else if (headers && typeof headers.delete === "function") {
+              headers.delete("Content-Type");
+            }
+            return payload;
+          },
+        ],
+      });
     } else {
       // Preserve existing text-only JSON messaging behavior
       response = await api.post(ENDPOINTS.SERVICE_REQUEST.CHAT_SEND, {
@@ -1922,7 +2175,19 @@ function pickStringField(source: Record<string, unknown>, key: string): string |
 
 function normalizeShopBankDetails(raw: unknown): ShopBankDetails | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const source = raw as Record<string, unknown>;
+  let source = raw as Record<string, unknown>;
+  const nested = source.bank_details ?? source.bankDetails ?? source.data;
+  if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+    const nestedRecord = nested as Record<string, unknown>;
+    if (
+      "bank_account_number" in nestedRecord ||
+      "bank_account_holder_name" in nestedRecord ||
+      "bank_ifsc_code" in nestedRecord ||
+      "bank_name" in nestedRecord
+    ) {
+      source = { ...source, ...nestedRecord };
+    }
+  }
   const details: ShopBankDetails = {};
 
   const shopId = pickStringField(source, "shop_id");
@@ -2077,6 +2342,184 @@ export async function getShopBankDetails(): Promise<{
     }
     if (err instanceof Error && !axios.isAxiosError(err)) throw err;
     throw new Error(extractApiErrorMessage(err, "Failed to load bank details"));
+  }
+}
+
+function asWalletNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  return null;
+}
+
+function asWalletString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function walletDataRecord(data: unknown): Record<string, unknown> | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const record = data as Record<string, unknown>;
+  const nested = record.data;
+  if (nested && typeof nested === "object" && !Array.isArray(nested) && "wallet_amount" in (nested as Record<string, unknown>)) {
+    return nested as Record<string, unknown>;
+  }
+  return record;
+}
+
+export async function getShopWallet(): Promise<{
+  success: boolean;
+  message: string;
+  data: ShopWalletOverview;
+}> {
+  try {
+    const { data } = await api.get(ENDPOINTS.SHOP.WALLET);
+    if (data?.success === false) {
+      throw new Error(extractApiErrorMessage(data, "Failed to load shop wallet"));
+    }
+    const source = walletDataRecord(data?.data);
+    const walletAmount = asWalletNumber(source?.wallet_amount);
+    const minBalance = asWalletNumber(source?.min_wallet_balance);
+    const withdrawable = asWalletNumber(source?.withdrawable_amount);
+    if (!source || walletAmount === null || minBalance === null || withdrawable === null) {
+      throw new Error("Shop wallet response did not include balance fields.");
+    }
+    const bank = normalizeShopBankDetails(source.bank_details) || {};
+    const recentPayouts = Array.isArray(source.recent_payouts)
+      ? source.recent_payouts.map((p: any) => ({
+          id: asWalletString(p.id) || "",
+          amount: asWalletNumber(p.amount) ?? 0,
+          status: asWalletString(p.status) || "pending",
+          created_at: asWalletString(p.created_at) || "",
+          settled_at: p.settled_at ? asWalletString(p.settled_at) : null,
+          settled_reference: p.settled_reference ? asWalletString(p.settled_reference) : null,
+          rejection_reason: p.rejection_reason ? asWalletString(p.rejection_reason) : null,
+          log: p.log ? asWalletString(p.log) : null,
+        }))
+      : [];
+    return {
+      success: data?.success !== false,
+      message: extractApiErrorMessage(data, "Shop wallet details retrieved successfully."),
+      data: {
+        shop_id: asWalletString(source.shop_id),
+        shop_name: asWalletString(source.shop_name),
+        wallet_amount: walletAmount,
+        min_wallet_balance: minBalance,
+        withdrawable_amount: withdrawable,
+        is_payout_configured: source.is_payout_configured === true,
+        payout_preference: asWalletString(source.payout_preference),
+        bank_details: bank,
+        recent_payouts: recentPayouts,
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof Error && !axios.isAxiosError(err)) throw err;
+    throw new Error(extractApiErrorMessage(err, "Failed to load shop wallet"));
+  }
+}
+
+export async function requestShopPayout(
+  body: ShopPayoutRequest,
+): Promise<{ success: boolean; message: string; data: ShopPayoutResult }> {
+  try {
+    const payload: ShopPayoutRequest = {
+      amount: body.amount,
+      payout_mode: body.payout_mode,
+    };
+    const notes = body.notes?.trim();
+    if (notes) payload.notes = notes;
+    const { data } = await api.post(ENDPOINTS.SHOP.PAYOUT_REQUEST, payload);
+    if (data?.success === false) {
+      throw new Error(extractApiErrorMessage(data, "Payout request failed"));
+    }
+    const source = walletDataRecord(data?.data);
+    const amount = asWalletNumber(source?.amount);
+    const remaining = asWalletNumber(source?.remaining_wallet_amount);
+    if (!source || amount === null || remaining === null) {
+      throw new Error("Payout response did not include the remaining wallet amount.");
+    }
+    return {
+      success: true,
+      message: extractApiErrorMessage(data, "Payout request processed."),
+      data: {
+        payout_reference: asWalletString(source.payout_reference),
+        amount,
+        payout_mode: asWalletString(source.payout_mode),
+        destination: asWalletString(source.destination),
+        payout_status: asWalletString(source.payout_status),
+        remaining_wallet_amount: remaining,
+        transaction_id: asWalletString(source.transaction_id),
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof Error && !axios.isAxiosError(err)) throw err;
+    throw new Error(extractApiErrorMessage(err, "Payout request failed"));
+  }
+}
+
+export async function initiateShopWalletTopup(
+  amount: number,
+): Promise<{ success: boolean; message: string; data: ShopWalletTopupInitiated }> {
+  try {
+    const { data } = await api.post(ENDPOINTS.SHOP.TOPUP_INITIATE, { amount });
+    if (data?.success === false) {
+      throw new Error(extractApiErrorMessage(data, "Failed to start wallet top-up"));
+    }
+    const source = walletDataRecord(data?.data);
+    const merchantOrderId = asWalletString(source?.merchant_order_id);
+    const checkoutUrl = asWalletString(source?.checkout_url);
+    const parsedAmount = asWalletNumber(source?.amount);
+    if (!source || !merchantOrderId || !checkoutUrl || parsedAmount === null) {
+      throw new Error("Wallet top-up response did not include a checkout URL.");
+    }
+    return {
+      success: true,
+      message: extractApiErrorMessage(data, "PhonePe top-up checkout URL generated successfully."),
+      data: {
+        merchant_order_id: merchantOrderId,
+        amount: parsedAmount,
+        checkout_url: checkoutUrl,
+        shop_id: asWalletString(source.shop_id),
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof Error && !axios.isAxiosError(err)) throw err;
+    throw new Error(extractApiErrorMessage(err, "Failed to start wallet top-up"));
+  }
+}
+
+export async function checkShopWalletTopupStatus(
+  merchantOrderId: string,
+): Promise<{ success: boolean; message: string; data: ShopWalletTopupStatus }> {
+  try {
+    const { data } = await api.post(ENDPOINTS.SHOP.TOPUP_CHECK_STATUS, {
+      merchant_order_id: merchantOrderId,
+    });
+    if (data?.success === false) {
+      throw new Error(extractApiErrorMessage(data, "Failed to check wallet top-up"));
+    }
+    const source = walletDataRecord(data?.data);
+    const paymentStatus = asWalletString(source?.payment_status);
+    if (!source || !paymentStatus) {
+      throw new Error("Wallet top-up status response did not include payment_status.");
+    }
+    const credited = asWalletNumber(source.credited_amount);
+    const walletAmount = asWalletNumber(source.wallet_amount);
+    if (paymentStatus === "COMPLETED" && (credited === null || walletAmount === null)) {
+      throw new Error("Completed wallet top-up did not include the updated balance.");
+    }
+    return {
+      success: true,
+      message: extractApiErrorMessage(data, "Wallet top-up status checked."),
+      data: {
+        payment_status: paymentStatus,
+        merchant_order_id: asWalletString(source.merchant_order_id) || merchantOrderId,
+        credited_amount: credited,
+        wallet_amount: walletAmount,
+        transaction_id: asWalletString(source.transaction_id),
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof Error && !axios.isAxiosError(err)) throw err;
+    throw new Error(extractApiErrorMessage(err, "Failed to check wallet top-up"));
   }
 }
 

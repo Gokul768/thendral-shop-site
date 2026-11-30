@@ -10,11 +10,14 @@ import toast from "react-hot-toast";
 
 export default function MqttRequestListener() {
     const router = useRouter();
-    const shop = useShopStore((state: ShopStore) => state.shop);
-    const shopId = shop?.id;
-    const isOnline = shop?.is_online ?? false;
+    const shopId = useShopStore((state: ShopStore) => state.shop?.id);
+    const isOnline = useShopStore((state: ShopStore) => state.shop?.is_online ?? false);
 
-    const { accept, claimOnline, reject, fetchRequests, setHighlightedRequestId } = useServiceRequestStore();
+    const accept = useServiceRequestStore((s) => s.accept);
+    const claimOnline = useServiceRequestStore((s) => s.claimOnline);
+    const reject = useServiceRequestStore((s) => s.reject);
+    const fetchRequests = useServiceRequestStore((s) => s.fetchRequests);
+    const setHighlightedRequestId = useServiceRequestStore((s) => s.setHighlightedRequestId);
     const { incoming, dismiss } = useMqttNewRequest(shopId, Boolean(shopId));
 
     const activeIncoming = incoming;

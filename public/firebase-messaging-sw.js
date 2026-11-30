@@ -1,5 +1,5 @@
-importScripts('https://www.gstatic.com/firebasejs/10.13.1/firebase-app-compat.js');
-importScripts('https://www.gstatic.com/firebasejs/10.13.1/firebase-messaging-compat.js');
+importScripts('https://www.gstatic.com/firebasejs/12.10.0/firebase-app-compat.js');
+importScripts('https://www.gstatic.com/firebasejs/12.10.0/firebase-messaging-compat.js');
 
 
 const firebaseConfig = {
@@ -19,6 +19,21 @@ const messaging = firebase.messaging();
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
+// Shop web payloads use data.type "news" or "alert". Unknown types, including
+// pending_request_reminder, are not news and have no Shop request route.
+function notificationKind(type) {
+    const raw = String(type || '').trim().toLowerCase();
+    if (raw === 'alert' || raw === 'alerts') return 'alerts';
+    if (raw === 'news') return 'news';
+    return '';
+}
+
+function routeForKind(kind, id) {
+    if (kind === 'alerts') return '/dashboard';
+    if (kind === 'news') return id ? `/dashboard/news/${id}` : '/dashboard/news';
+    return '/dashboard';
+}
+
 // ── URL resolver ─────────────────────────────────────────────────────────────
 // Determines which page to open when the user clicks a notification.
 // Priority: webpush.fcmOptions.link → data.url → resolved from type/id
@@ -34,9 +49,7 @@ function resolveClickUrl(notificationData, fcmMsgData) {
     // 3. Fallback: resolve from type + id
     const type = fcmMsgData?.type || fcmMsgData?.topic || '';
     const id = fcmMsgData?.id || '';
-    if (type.includes('alert')) return '/dashboard';
-    if (type.includes('news')) return id ? `/dashboard/news/${id}` : '/dashboard/news';
-    return '/dashboard';
+    return routeForKind(notificationKind(type), id);
 }
 
 // ── Broadcast to all open tabs ────────────────────────────────────────────────
@@ -69,9 +82,7 @@ messaging.onBackgroundMessage((payload) => {
         const body = payload.data?.body || payload.notification?.body || '';
         const type = payload.data?.type || payload.data?.topic || '';
         const id = payload.data?.id || '';
-
-        let url = '/dashboard';
-        if (type.includes('news')) url = id ? `/dashboard/news/${id}` : '/dashboard/news';
+        const url = routeForKind(notificationKind(type), id);
 
         const options = {
             body,
